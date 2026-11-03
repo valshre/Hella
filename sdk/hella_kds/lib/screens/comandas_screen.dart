@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import '../services/auth_service.dart';
 import '../services/settings_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
 import '../widgets/tv_widgets.dart';
+import 'login_screen.dart';
 
 const _baseUrl = 'https://hella-i3o7.onrender.com/sdk';
 // Render (plan gratis) duerme el server: la 1ª petición puede tardar ~50 s.
@@ -19,11 +21,12 @@ class _ApiError implements Exception {
   String toString() => message;
 }
 
-enum OrderStatus { pendiente, preparacion, listo }
+enum OrderStatus { pendiente, preparacion, listo, completado }
 
 OrderStatus _parseStatus(String? v) {
   final s = (v ?? '').toLowerCase();
   if (s.contains('prepar')) return OrderStatus.preparacion;
+  if (s.contains('complet')) return OrderStatus.completado;
   if (s.contains('listo')) return OrderStatus.listo;
   return OrderStatus.pendiente; // 'Pendiente' o cualquier otro
 }
@@ -37,6 +40,8 @@ String _statusToApi(OrderStatus s) {
       return 'En preparación';
     case OrderStatus.listo:
       return 'Listo';
+    case OrderStatus.completado:
+      return 'Completado';
   }
 }
 
@@ -127,9 +132,10 @@ class ComandasScreen extends StatefulWidget {
 class _ComandasScreenState extends State<ComandasScreen> {
   static const _pollEvery = Duration(seconds: 15);
 
-  // TODO: conecta con donde ya guardas el token del login
-  // (Provider, SharedPreferences, tu AuthController, etc.).
-  String? get _token => null;
+  AuthSession? _session;
+  String? get _token => _session?.token;
+  bool _loggingOut = false;
+  bool _booting = true; // resolviendo la sesión guardada
 
   List<_Order> _orders = [];
   final Set<int> _busy = {}; // pedidos con un PATCH en curso
@@ -147,12 +153,70 @@ class _ComandasScreenState extends State<ComandasScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
+    AuthService.session.addListener(_onSession);
+    _init();
+  }
+
+  // Reacciona a login / logout (también si lo dispara otra parte de la app).
+  void _onSession() {
+    final s = AuthService.session.value;
+    if (s == null) {
+      _pollTimer?.cancel();
+      _session = null;
+      _loggingOut = false;
+      _busy.clear();
+      if (mounted) {
+        setState(() {
+          _orders = [];
+          _loading = true;
+          _error = null;
+        });
+      }
+    } else if (s.isChef && _session?.token != s.token) {
+      _init();
+    }
+  }
+
+  // Verifica la sesión (debe existir y ser rol Chef) antes de cargar.
+  // Sin sesión, build() muestra el login en lugar de los pedidos.
+  Future<void> _init() async {
+    // En el primer arranque _loading ya es true (evita setState dentro de initState).
+    if (mounted && !_loading) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    _loggingOut = false;
+
+    AuthSession? s;
+    try {
+      s = AuthService.session.value ?? await AuthService.load();
+    } catch (_) {}
+    if (!mounted) return;
+
+    if (s == null || !s.isChef) {
+      if (s != null) await AuthService.clear(); // sesión de otro rol
+      if (!mounted) return;
+      setState(() {
+        _booting = false;
+        _loading = false;
+      });
+      return;
+    }
+
+    _session = s;
+    if (AuthService.session.value == null) AuthService.session.value = s;
+    setState(() => _booting = false);
+    await _load();
+    if (!mounted) return;
+    _pollTimer?.cancel();
     _pollTimer = Timer.periodic(_pollEvery, (_) => _load(silent: true));
   }
 
   @override
   void dispose() {
+    AuthService.session.removeListener(_onSession);
     _toastTimer?.cancel();
     _pollTimer?.cancel();
     super.dispose();
@@ -178,7 +242,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
       } catch (_) {}
       if (r.statusCode >= 200 && r.statusCode < 300) return data;
       if (r.statusCode == 401) {
-        _goLogin();
+        _logout();
         throw _ApiError('Sesión expirada', 401);
       }
       throw _ApiError(
@@ -195,27 +259,36 @@ class _ComandasScreenState extends State<ComandasScreen> {
     }
   }
 
-  void _goLogin() {
-    if (!mounted) return;
-    // Ajusta al nombre de tu ruta de login.
-    Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+  // Limpia la sesión; AuthGate se encarga de mostrar el login.
+  Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
+    _pollTimer?.cancel();
+    await AuthService.clear();
   }
 
   // ── Datos ───────────────────────────────────────────────
   Future<void> _load({bool silent = false}) async {
     // No pisar un cambio optimista que aún no confirma el servidor.
     if (silent && _busy.isNotEmpty) return;
-    if (!silent)
+    if (_session == null) return;
+    if (!silent) {
       setState(() {
         _loading = true;
         _error = null;
       });
+    }
     try {
-      final data = await _request('GET', '/kds/pedidos') as List;
+      final data = await _request('GET', '/kds/pedidos');
+      if (data is! List) throw _ApiError('Respuesta inesperada del servidor.');
       if (!mounted) return;
       setState(() {
-        _orders =
-            data.cast<Map<String, dynamic>>().map(_Order.fromJson).toList();
+        // Los pedidos ya completados salen del tablero.
+        _orders = data
+            .cast<Map<String, dynamic>>()
+            .map(_Order.fromJson)
+            .where((o) => o.status != OrderStatus.completado)
+            .toList();
         _loading = false;
         _error = null;
         _offline = false;
@@ -233,27 +306,44 @@ class _ComandasScreenState extends State<ComandasScreen> {
     }
   }
 
+  // Pendiente -> En preparación -> Completado
+  // (si el pedido quedó en 'Listo' por otro lado, también pasa a Completado).
   Future<void> _advance(_Order o) async {
     if (_busy.contains(o.dbId)) return;
     final prev = o.status;
     final OrderStatus? next = prev == OrderStatus.pendiente
         ? OrderStatus.preparacion
-        : prev == OrderStatus.preparacion
-            ? OrderStatus.listo
+        : (prev == OrderStatus.preparacion || prev == OrderStatus.listo)
+            ? OrderStatus.completado
             : null;
     if (next == null) return;
+
+    final chefId = _session?.chefId;
+    if (chefId == null) {
+      _showToast('No se encontró tu id de chef. Vuelve a iniciar sesión.');
+      return;
+    }
 
     _busy.add(o.dbId);
     setState(() => o.status = next); // optimista
     try {
-      await _request('PATCH', '/kds/pedidos/${o.dbId}/estado',
-          body: {'estado': _statusToApi(next)});
-      _showToast(next == OrderStatus.preparacion
-          ? 'Pedido ${o.id} en preparación.'
-          : 'Pedido ${o.id} listo para salir.');
-    } catch (_) {
+      await _request('PATCH', '/kds/pedidos/${o.dbId}/estado', body: {
+        'estado': _statusToApi(next),
+        'chef_id': chefId,
+      });
+      if (!mounted) return;
+      if (next == OrderStatus.completado) {
+        setState(() => _orders.removeWhere((x) => x.dbId == o.dbId));
+        _showToast('Pedido ${o.id} completado.');
+      } else {
+        _showToast('Pedido ${o.id} en preparación.');
+      }
+    } catch (e) {
       if (mounted) setState(() => o.status = prev); // rollback
-      _showToast('No se pudo actualizar ${o.id}. Intenta de nuevo.');
+      if (e is _ApiError && e.status == 401) return; // ya redirige al login
+      _showToast(e is _ApiError
+          ? 'No se pudo actualizar ${o.id}: ${e.message}'
+          : 'No se pudo actualizar ${o.id}. Intenta de nuevo.');
     } finally {
       _busy.remove(o.dbId);
     }
@@ -277,6 +367,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
   List<_Order> get _visible {
     final q = _query.trim().toLowerCase();
     return _orders.where((o) {
+      if (o.status == OrderStatus.completado) return false;
       if (_filter != null && o.status != _filter) return false;
       if (q.isEmpty) return true;
       return o.id.toLowerCase().contains(q) ||
@@ -317,7 +408,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
               style: TvButtonStyle.primary,
               height: context.s(54),
               fontSize: context.s(16),
-              onPressed: _load,
+              onPressed: _session == null ? _init : _load,
             ),
           ],
         ),
@@ -342,6 +433,17 @@ class _ComandasScreenState extends State<ComandasScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_booting) {
+      return const Center(
+          child: CircularProgressIndicator(color: Colors.white));
+    }
+    return ValueListenableBuilder<AuthSession?>(
+      valueListenable: AuthService.session,
+      builder: (ctx, s, _) => s == null ? const LoginScreen() : _board(ctx),
+    );
+  }
+
+  Widget _board(BuildContext context) {
     final visible = _visible;
     final kitchenNotes = SettingsScope.of(context).notes.trim();
     return Stack(
@@ -351,10 +453,26 @@ class _ComandasScreenState extends State<ComandasScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TvTextField(
-                hint: 'Buscar pedido, cliente o platillo...',
-                icon: Icons.search,
-                onChanged: (v) => setState(() => _query = v),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: TvTextField(
+                      hint: 'Buscar pedido, cliente o platillo...',
+                      icon: Icons.search,
+                      onChanged: (v) => setState(() => _query = v),
+                    ),
+                  ),
+                  SizedBox(width: context.s(16)),
+                  TvButton(
+                    label: 'Salir',
+                    icon: Icons.logout,
+                    style: TvButtonStyle.outline,
+                    height: context.s(54),
+                    fontSize: context.s(16),
+                    onPressed: _logout,
+                  ),
+                ],
               ),
               SizedBox(height: context.s(16)),
               Wrap(
@@ -467,14 +585,20 @@ class _OrderCard extends StatelessWidget {
         actionCb = onAdvance;
         break;
       case OrderStatus.preparacion:
-        actionLabel = 'Marcar listo';
+        actionLabel = 'Marcar completado';
         actionIcon = Icons.check_rounded;
         actionStyle = TvButtonStyle.light;
         actionCb = onAdvance;
         break;
       case OrderStatus.listo:
-        actionLabel = 'Listo para salir';
+        actionLabel = 'Completar';
         actionIcon = Icons.check_circle_outline;
+        actionStyle = TvButtonStyle.light;
+        actionCb = onAdvance;
+        break;
+      case OrderStatus.completado:
+        actionLabel = 'Completado';
+        actionIcon = Icons.check_circle;
         actionStyle = TvButtonStyle.outline;
         actionCb = null;
         break;
@@ -652,6 +776,10 @@ class _StatusLine extends StatelessWidget {
         break;
       case OrderStatus.listo:
         text = 'Listo';
+        dot = Colors.white;
+        break;
+      case OrderStatus.completado:
+        text = 'Completado';
         dot = Colors.white;
         break;
     }

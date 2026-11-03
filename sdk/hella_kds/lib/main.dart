@@ -8,6 +8,7 @@ import 'screens/recetas_screen.dart';
 import 'services/settings_controller.dart';
 import 'theme/app_theme.dart';
 import 'widgets/tv_widgets.dart';
+import 'screens/login_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,7 +30,7 @@ class HellaKdsApp extends StatelessWidget {
         title: 'HELLA KDS',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.dark,
-        home: const MainLayout(),
+        home: AuthGate(home: (_) => const MainLayout()),
       ),
     );
   }

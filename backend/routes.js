@@ -182,27 +182,42 @@ router.patch('/kds/platillos/:id/toggle', async (req, res) => {
   }
 });
 
-// Cambiar estado del pedido y registrar en historial si se completa
 router.patch('/kds/pedidos/:id/estado', async (req, res) => {
   const { id } = req.params;
   const { estado, chef_id } = req.body; // 'En preparación', 'Listo', 'Completado'
+
+  const permitidos = ['Pendiente', 'En preparación', 'Listo', 'Completado'];
+  if (!permitidos.includes(estado)) {
+    return res.status(400).json({ error: 'Estado no válido' });
+  }
+
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN');
 
     const updateQuery = `
-      UPDATE public.pedidos 
-      SET estado = $1, hora_finalizacion = CASE WHEN $1 = 'Completado' THEN CURRENT_TIMESTAMP ELSE hora_finalizacion END
-      WHERE id = $2 RETURNING *;
+      UPDATE public.pedidos
+      SET estado = $1::varchar,
+          hora_finalizacion = CASE WHEN $1::varchar = 'Completado'
+          THEN CURRENT_TIMESTAMP
+          ELSE hora_finalizacion END
+      WHERE id = $2
+      RETURNING *;
     `;
     const result = await client.query(updateQuery, [estado, id]);
+
+    if (result.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Pedido no encontrado' });
+    }
     const pedidoActualizado = result.rows[0];
 
-    // Si el estado pasa a 'Completado', guardar registro en el historial de servicios
     if (estado === 'Completado') {
       await client.query(
-        'INSERT INTO public.historial_servicios (pedido_id, chef_id, resumen_platillos) VALUES ($1, $2, $3)',
+        `INSERT INTO public.historial_servicios
+           (pedido_id, chef_id, resumen_platillos, completado_en)
+         VALUES ($1, $2, $3, CURRENT_TIMESTAMP)`,
         [id, chef_id || null, `Pedido #${id} completado con éxito`]
       );
     }
