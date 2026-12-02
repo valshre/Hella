@@ -1,26 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 
-const API = 'https://hella-i3o7.onrender.com/sdk';
-const getToken = () => localStorage.getItem('token'); // <-- ajusta a como guardas la sesión
-
-async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(`${API}${path}`, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${getToken()}`,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    /* sin cuerpo JSON */
-  }
-  if (!res.ok) throw new Error(data?.error || data?.message || `Error ${res.status}`);
-  return data;
-}
+const API = 'https://hella-i3o7.onrender.com/sdk'
 
 const VACIO = {
   nombre: '',
@@ -33,7 +14,7 @@ const VACIO = {
   ingredientes: '',
   pasos_elaboracion: '',
   tiempo_estimado_min: '',
-};
+}
 
 const fromItem = (p) => ({
   nombre: p.nombre ?? '',
@@ -46,74 +27,115 @@ const fromItem = (p) => ({
   ingredientes: p.ingredientes ?? '',
   pasos_elaboracion: p.pasos_elaboracion ?? '',
   tiempo_estimado_min: p.tiempo_estimado_min != null ? String(p.tiempo_estimado_min) : '',
-});
+})
 
 export default function ChefPlatillos() {
-  const [items, setItems] = useState([]);
-  const [cats, setCats] = useState([]);
-  const [verBajas, setVerBajas] = useState(false);
-  const [q, setQ] = useState('');
-  const [form, setForm] = useState(null); // null = modal cerrado
-  const [editando, setEditando] = useState(null); // platillo en edición (null = nuevo)
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState(null);
-  const [aviso, setAviso] = useState(null);
+  const navigate = useNavigate()
+  const [items, setItems] = useState([])
+  const [cats, setCats] = useState([])
+  const [cargando, setCargando] = useState(true)
+  const [verBajas, setVerBajas] = useState(false)
+  const [q, setQ] = useState('')
+  const [form, setForm] = useState(null)
+  const [editando, setEditando] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState(null)
+  const [aviso, setAviso] = useState(null)
+
+  const api = useCallback(
+    async (path, { method = 'GET', body } = {}) => {
+      let res
+      try {
+        res = await fetch(`${API}${path}`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${localStorage.getItem('token') ?? ''}`,
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        })
+      } catch {
+        throw new Error('No se pudo conectar con el servidor.')
+      }
+      let data = null
+      try {
+        data = await res.json()
+      } catch {
+        /* sin JSON */
+      }
+      if (res.status === 401) {
+        localStorage.removeItem('token')
+        localStorage.removeItem('userRole')
+        navigate('/login')
+        throw new Error('Tu sesión expiró. Inicia sesión de nuevo.')
+      }
+      if (!res.ok) throw new Error(data?.error || data?.message || `Error ${res.status}`)
+      return data
+    },
+    [navigate]
+  )
 
   const cargar = useCallback(async () => {
+    setCargando(true)
     try {
-      setErr(null);
-      setItems(await api(`/chef/platillos?incluir_baja=${verBajas}`));
+      setErr(null)
+      setItems(await api(`/chef/platillos?incluir_baja=${verBajas}`))
     } catch (e) {
-      setErr(e.message);
+      setErr(e.message)
+    } finally {
+      setCargando(false)
     }
-  }, [verBajas]);
+  }, [api, verBajas])
 
   useEffect(() => {
-    cargar();
-  }, [cargar]);
+    cargar()
+  }, [cargar])
 
   useEffect(() => {
-    api('/categorias').then(setCats).catch(() => {});
-  }, []);
+    api('/categorias').then(setCats).catch(() => {})
+  }, [api])
 
   useEffect(() => {
-    if (!aviso) return undefined;
-    const t = setTimeout(() => setAviso(null), 3500);
-    return () => clearTimeout(t);
-  }, [aviso]);
+    if (!aviso) return undefined
+    const t = setTimeout(() => setAviso(null), 3500)
+    return () => clearTimeout(t)
+  }, [aviso])
 
   const visibles = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    if (!t) return items;
+    const t = q.trim().toLowerCase()
+    if (!t) return items
     return items.filter(
       (p) =>
         p.nombre.toLowerCase().includes(t) ||
         (p.categoria_nombre ?? '').toLowerCase().includes(t)
-    );
-  }, [items, q]);
+    )
+  }, [items, q])
 
   const abrirNuevo = () => {
-    setEditando(null);
-    setForm({ ...VACIO });
-    setErr(null);
-  };
+    setEditando(null)
+    setForm({ ...VACIO })
+    setErr(null)
+  }
   const abrirEditar = (p) => {
-    setEditando(p);
-    setForm(fromItem(p));
-    setErr(null);
-  };
+    setEditando(p)
+    setForm(fromItem(p))
+    setErr(null)
+  }
   const cerrar = () => {
-    setForm(null);
-    setEditando(null);
-    setErr(null);
-  };
+    setForm(null)
+    setEditando(null)
+    setErr(null)
+  }
   const set = (k) => (e) =>
-    setForm((f) => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+    setForm((f) => ({
+      ...f,
+      [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value,
+    }))
 
   const guardar = async (e) => {
-    e.preventDefault();
-    setSaving(true);
-    setErr(null);
+    e.preventDefault()
+    setSaving(true)
+    setErr(null)
     try {
       const body = {
         nombre: form.nombre,
@@ -122,54 +144,59 @@ export default function ChefPlatillos() {
         categoria_id: Number(form.categoria_id),
         disponible: form.disponible,
         imagen_url: form.imagen_url,
-      };
+      }
       if (form.conReceta) {
         body.receta = {
           ingredientes: form.ingredientes,
           pasos_elaboracion: form.pasos_elaboracion,
           tiempo_estimado_min: Number(form.tiempo_estimado_min),
-        };
+        }
       }
       if (editando) {
-        await api(`/chef/platillos/${editando.id}`, { method: 'PUT', body });
+        await api(`/chef/platillos/${editando.id}`, { method: 'PUT', body })
         if (!form.conReceta && editando.tiene_receta) {
-          await api(`/chef/recetas/${editando.id}`, { method: 'DELETE' });
+          await api(`/chef/recetas/${editando.id}`, { method: 'DELETE' })
         }
-        setAviso('Platillo actualizado');
+        setAviso('Platillo actualizado')
       } else {
-        await api('/chef/platillos', { method: 'POST', body });
-        setAviso('Platillo creado');
+        await api('/chef/platillos', { method: 'POST', body })
+        setAviso('Platillo creado')
       }
-      cerrar();
-      cargar();
+      cerrar()
+      cargar()
     } catch (e2) {
-      setErr(e2.message);
+      setErr(e2.message)
     } finally {
-      setSaving(false);
+      setSaving(false)
     }
-  };
+  }
 
   const accion = async (fn, ok) => {
     try {
-      setErr(null);
-      await fn();
-      setAviso(ok);
-      cargar();
+      setErr(null)
+      await fn()
+      setAviso(ok)
+      cargar()
     } catch (e) {
-      setErr(e.message);
+      setErr(e.message)
     }
-  };
+  }
 
   const darBaja = (p) =>
     window.confirm(`¿Dar de baja "${p.nombre}"? Dejará de mostrarse en el menú.`) &&
-    accion(() => api(`/chef/platillos/${p.id}`, { method: 'DELETE' }), 'Platillo dado de baja');
+    accion(() => api(`/chef/platillos/${p.id}`, { method: 'DELETE' }), 'Platillo dado de baja')
 
   const restaurar = (p) =>
-    accion(() => api(`/chef/platillos/${p.id}/restaurar`, { method: 'POST' }), 'Platillo restaurado');
+    accion(
+      () => api(`/chef/platillos/${p.id}/restaurar`, { method: 'POST' }),
+      'Platillo restaurado'
+    )
 
   const quitarReceta = (p) =>
-    window.confirm(`¿Dar de baja la receta de "${p.nombre}"? El platillo no se podrá pedir sin receta.`) &&
-    accion(() => api(`/chef/recetas/${p.id}`, { method: 'DELETE' }), 'Receta dada de baja');
+    window.confirm(
+      `¿Dar de baja la receta de "${p.nombre}"? El platillo no se podrá pedir sin receta.`
+    ) &&
+    accion(() => api(`/chef/recetas/${p.id}`, { method: 'DELETE' }), 'Receta dada de baja')
 
   return (
     <div className="cp">
@@ -200,13 +227,18 @@ export default function ChefPlatillos() {
 
       {aviso && <div className="cp-ok">{aviso}</div>}
       {err && !form && <div className="cp-err">{err}</div>}
+      {cargando && <p className="cp-empty">Cargando…</p>}
 
       <div className="cp-grid">
         {visibles.map((p) => {
-          const baja = !!p.eliminado_en;
+          const baja = !!p.eliminado_en
           return (
             <article key={p.id} className={`cp-card ${baja ? 'cp-baja' : ''}`}>
-              {p.imagen_url ? <img src={p.imagen_url} alt="" /> : <div className="cp-noimg">Sin imagen</div>}
+              {p.imagen_url ? (
+                <img src={p.imagen_url} alt="" onError={(e) => (e.currentTarget.style.display = 'none')} />
+              ) : (
+                <div className="cp-noimg">Sin imagen</div>
+              )}
               <div className="cp-body">
                 <div className="cp-top">
                   <h3>{p.nombre}</h3>
@@ -214,8 +246,9 @@ export default function ChefPlatillos() {
                 </div>
                 <small>{p.categoria_nombre ?? 'Sin categoría'}</small>
                 <div className="cp-tags">
-                  {baja && <span className="cp-tag cp-t-red">De baja</span>}
-                  {!baja && (
+                  {baja ? (
+                    <span className="cp-tag cp-t-red">De baja</span>
+                  ) : (
                     <span className={`cp-tag ${p.disponible ? 'cp-t-ok' : ''}`}>
                       {p.disponible ? 'Disponible' : 'No disponible'}
                     </span>
@@ -239,9 +272,11 @@ export default function ChefPlatillos() {
                 </div>
               </div>
             </article>
-          );
+          )
         })}
-        {visibles.length === 0 && <p className="cp-empty">No hay platillos para mostrar.</p>}
+        {!cargando && visibles.length === 0 && !err && (
+          <p className="cp-empty">No hay platillos para mostrar.</p>
+        )}
       </div>
 
       {form && (
@@ -315,51 +350,57 @@ export default function ChefPlatillos() {
         </div>
       )}
     </div>
-  );
+  )
 }
 
 const CSS = `
-.cp{--bg:#0f1115;--surf:#181b21;--hi:#222630;--bd:#2d323d;--mut:#9aa3b2;--red:#d62828;
-  color:#fff;padding:24px;max-width:1280px;margin:0 auto;font-family:system-ui,sans-serif}
+.cp{--surf:#fff;--hi:#fafaf9;--bd:#e7e5e4;--mut:#78716c;--ink:#1c1917;--red:#dc2626;
+  color:var(--ink);padding:32px 24px;max-width:1200px;margin:0 auto;font-family:inherit}
 .cp-head{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
-.cp-head h1{margin:0;font-size:1.6rem}.cp-head p{margin:4px 0 0;color:var(--mut)}
-.cp-tools{display:flex;gap:16px;align-items:center;margin:20px 0;flex-wrap:wrap}
+.cp-head h1{margin:0;font-size:1.9rem;font-weight:700;font-family:Georgia,serif}
+.cp-head p{margin:4px 0 0;color:var(--mut)}
+.cp-tools{display:flex;gap:16px;align-items:center;margin:22px 0;flex-wrap:wrap}
 .cp-tools .cp-input{flex:1;min-width:220px}
-.cp-input{width:100%;box-sizing:border-box;background:var(--hi);color:#fff;border:1px solid var(--bd);
-  border-radius:10px;padding:10px 12px;font:inherit}
-.cp-input:focus{outline:2px solid #fff;outline-offset:1px}
-.cp-btn{background:var(--hi);color:#fff;border:1px solid var(--bd);border-radius:10px;padding:9px 14px;
-  font:inherit;font-weight:600;cursor:pointer}
-.cp-btn:hover{border-color:#fff}.cp-btn:disabled{opacity:.6;cursor:wait}
-.cp-primary{background:var(--red);border-color:var(--red)}
-.cp-danger{border-color:var(--red);color:#ff8a8a}
-.cp-check{display:flex;gap:8px;align-items:center;color:var(--mut);cursor:pointer}
-.cp-ok,.cp-err{padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:600}
-.cp-ok{background:#12301f;border:1px solid #1f6b3a}.cp-err{background:#3a1416;border:1px solid var(--red)}
-.cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}
-.cp-card{background:var(--surf);border:1px solid var(--bd);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.cp-input{width:100%;box-sizing:border-box;background:var(--hi);color:var(--ink);border:1px solid var(--bd);
+  border-radius:14px;padding:10px 14px;font:inherit;font-size:.9rem}
+.cp-input:focus{outline:none;border-color:var(--red);background:#fff;box-shadow:0 0 0 1px var(--red)}
+.cp-btn{background:#fff;color:var(--ink);border:1px solid var(--bd);border-radius:999px;padding:8px 16px;
+  font:inherit;font-size:.85rem;font-weight:600;cursor:pointer;transition:.15s}
+.cp-btn:hover{border-color:var(--ink)}.cp-btn:disabled{opacity:.6;cursor:wait}
+.cp-primary{background:var(--ink);color:#fafaf9;border-color:var(--ink)}
+.cp-primary:hover{background:#44403c}
+.cp-danger{color:var(--red);border-color:#fecaca}.cp-danger:hover{border-color:var(--red)}
+.cp-check{display:flex;gap:8px;align-items:center;color:var(--mut);cursor:pointer;font-size:.9rem}
+.cp-ok,.cp-err{padding:10px 14px;border-radius:12px;margin-bottom:14px;font-weight:600;font-size:.9rem}
+.cp-ok{background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0}
+.cp-err{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}
+.cp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:20px}
+.cp-card{background:var(--surf);border:1px solid var(--bd);border-radius:20px;overflow:hidden;
+  display:flex;flex-direction:column;box-shadow:0 1px 2px rgba(0,0,0,.04)}
 .cp-baja{opacity:.6}
 .cp-card img,.cp-noimg{width:100%;height:150px;object-fit:cover;background:var(--hi);display:flex;
-  align-items:center;justify-content:center;color:var(--mut)}
-.cp-body{padding:14px;display:flex;flex-direction:column;gap:8px}
-.cp-top{display:flex;justify-content:space-between;gap:8px}.cp-top h3{margin:0;font-size:1.05rem}
+  align-items:center;justify-content:center;color:var(--mut);font-size:.85rem}
+.cp-body{padding:16px;display:flex;flex-direction:column;gap:8px}
+.cp-top{display:flex;justify-content:space-between;gap:8px}
+.cp-top h3{margin:0;font-size:1.05rem}
 .cp-body small{color:var(--mut)}
 .cp-tags{display:flex;gap:6px;flex-wrap:wrap}
-.cp-tag{font-size:.75rem;padding:3px 9px;border-radius:20px;background:var(--hi);border:1px solid var(--bd)}
-.cp-t-ok{border-color:#1f6b3a;color:#7be0a0}.cp-t-red{border-color:var(--red);color:#ff8a8a}
+.cp-tag{font-size:.72rem;padding:3px 10px;border-radius:999px;background:var(--hi);border:1px solid var(--bd);color:var(--mut)}
+.cp-t-ok{background:#f0fdf4;border-color:#bbf7d0;color:#15803d}
+.cp-t-red{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
 .cp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
 .cp-empty{color:var(--mut)}
-.cp-overlay{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:flex-start;
-  justify-content:center;overflow:auto;padding:24px;z-index:50}
-.cp-modal{background:var(--surf);border:1px solid var(--bd);border-radius:16px;padding:24px;
-  width:100%;max-width:640px;display:flex;flex-direction:column;gap:14px}
-.cp-modal h2{margin:0}
-.cp-modal fieldset{border:1px solid var(--bd);border-radius:12px;padding:14px;display:flex;
+.cp-overlay{position:fixed;inset:0;background:rgba(28,25,23,.55);display:flex;align-items:flex-start;
+  justify-content:center;overflow:auto;padding:24px;z-index:100}
+.cp-modal{background:#fff;border-radius:24px;padding:28px;width:100%;max-width:640px;
+  display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+.cp-modal h2{margin:0;font-family:Georgia,serif}
+.cp-modal fieldset{border:1px solid var(--bd);border-radius:16px;padding:16px;display:flex;
   flex-direction:column;gap:12px;margin:0}
-.cp-modal legend{padding:0 8px;color:var(--mut);font-weight:700}
-.cp-modal label{display:flex;flex-direction:column;gap:6px;font-size:.9rem;color:var(--mut)}
-.cp-modal .cp-check{flex-direction:row}
+.cp-modal legend{padding:0 8px;color:var(--mut);font-weight:700;font-size:.85rem}
+.cp-modal label{display:flex;flex-direction:column;gap:6px;font-size:.85rem;font-weight:600;color:#44403c}
+.cp-modal .cp-check{flex-direction:row;font-weight:500}
 .cp-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .cp-foot{display:flex;justify-content:flex-end;gap:10px}
 @media(max-width:560px){.cp-row{grid-template-columns:1fr}}
-`;
+`

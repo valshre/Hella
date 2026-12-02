@@ -35,7 +35,7 @@ export default function Login() {
         if (datos.rol === 'Administrador') {
           navigate('/dashboard-admin')
         } else if (datos.rol === 'Chef') {
-          navigate('/gestionar-menu')
+           navigate('/chef/platillos')
         } else {
           navigate('/menu') // Redirección para el Usuario estándar
         }

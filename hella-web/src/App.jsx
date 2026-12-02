@@ -57,10 +57,12 @@ export default function App() {
             <Route path="/contacto" element={<Contact />} />
           </Route>
 
-        {/* RUTAS PROTEGIDAS - Nivel 2: Chefs y Administradores */}
-<Route element={<ProtectedRoute rolesPermitidos={['Administrador', 'Chef']} />}>
-  <Route path="/chef/platillos" element={<ChefPlatillos />} />
-</Route>
+ {/* Nivel 2: Chefs y Administradores */}
+          <Route element={<ProtectedRoute rolesPermitidos={['Administrador', 'Chef']} />}>
+            <Route path="/chef/platillos" element={<ChefPlatillos />} />
+            {/* Alias por si algo aún apunta a la ruta vieja */}
+            <Route path="/gestionar-menu" element={<Navigate to="/chef/platillos" replace />} />
+          </Route>
 
           {/* RUTAS PROTEGIDAS - Nivel 3: Control Total (Solo Administradores) */}
           <Route element={<ProtectedRoute rolesPermitidos={['Administrador']} />}>
