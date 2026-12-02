@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/tv_widgets.dart';
@@ -63,13 +64,13 @@ class _HistorialScreenState extends State<HistorialScreen> {
       final data = await HellaApi.kdsHistorial();
       if (!mounted) return;
       setState(() {
-        _entries = data.map(_Entry.fromJson).toList();
+        _entries = parseRows(data, _Entry.fromJson);
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = '$e';
+        _error = friendlyError(e);
         _loading = false;
       });
     }
@@ -139,24 +140,7 @@ class _HistorialScreenState extends State<HistorialScreen> {
           child: CircularProgressIndicator(color: AppColors.redLight));
     }
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(_error!,
-                style: TextStyle(
-                    fontSize: context.s(16), color: AppColors.textMuted)),
-            SizedBox(height: context.s(16)),
-            TvButton(
-              label: 'Reintentar',
-              icon: Icons.refresh,
-              style: TvButtonStyle.outline,
-              height: context.s(48),
-              onPressed: _load,
-            ),
-          ],
-        ),
-      );
+      return ErrorState(message: _error!, onRetry: _load);
     }
     if (rows.isEmpty) return const EmptyState(message: 'Sin resultados');
     return ListView.builder(

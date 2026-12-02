@@ -6,8 +6,7 @@ export default function Register() {
   const [nombre, setNombre] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [rol, setRol] = useState('Usuario') 
-  
+
   const [errorMensaje, setErrorMensaje] = useState('')
   const [exitoMensaje, setExitoMensaje] = useState('')
   const navigate = useNavigate()
@@ -16,12 +15,13 @@ export default function Register() {
     e.preventDefault()
     setErrorMensaje('')
     setExitoMensaje('')
-    
+
     try {
       const respuesta = await fetch('https://hella-i3o7.onrender.com/api/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ nombre, email, password, rol })
+        // El rol siempre se envía como "Usuario": ya no se elige en el formulario
+        body: JSON.stringify({ nombre, email, password, rol: 'Usuario' })
       })
 
       const datos = await respuesta.json()
@@ -44,7 +44,7 @@ export default function Register() {
   return (
     <section className="flex min-h-[70vh] items-center justify-center px-4 py-12 md:px-8">
       <div className="w-full max-w-md rounded-3xl bg-white p-8 shadow-sm ring-1 ring-stone-200/60">
-        
+
         <div className="mb-8 flex flex-col items-center text-center">
           <span className="mb-3 rounded-full bg-brand-soft px-4 py-1.5 text-xs font-semibold uppercase tracking-wider text-brand-dark">
             Únete a HELLA
@@ -105,19 +105,6 @@ export default function Register() {
               className="rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm text-stone-800 outline-none transition-colors focus:border-red-600 focus:bg-white focus:ring-1 focus:ring-red-600"
               placeholder="Mínimo 6 caracteres"
             />
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <label className="text-sm font-semibold text-stone-700">Tipo de Cuenta (Rol)</label>
-            <select
-              value={rol}
-              onChange={(e) => setRol(e.target.value)}
-              className="rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm text-stone-800 outline-none transition-colors focus:border-red-600 focus:bg-white focus:ring-1 focus:ring-red-600"
-            >
-              <option value="Usuario">Usuario (Cliente)</option>
-              <option value="Chef">Chef (Editor)</option>
-              <option value="Administrador">Administrador</option>
-            </select>
           </div>
 
           <button

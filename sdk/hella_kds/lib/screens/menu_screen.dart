@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/tv_widgets.dart';
@@ -31,6 +32,7 @@ class _MenuScreenState extends State<MenuScreen> {
   List<_MenuDish> _dishes = [];
   bool _loading = true;
   String? _error;
+  final Set<int> _toggling = {}; // platillos con un cambio en curso
 
   String _category = _all;
 
@@ -52,13 +54,13 @@ class _MenuScreenState extends State<MenuScreen> {
       final data = await HellaApi.platillosRaw();
       if (!mounted) return;
       setState(() {
-        _dishes = data.map(_MenuDish.fromJson).toList();
+        _dishes = parseRows(data, _MenuDish.fromJson);
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = '$e';
+        _error = friendlyError(e);
         _loading = false;
       });
     }
@@ -66,6 +68,8 @@ class _MenuScreenState extends State<MenuScreen> {
 
   /// Cambia en pantalla al instante; si la API falla, lo revierte.
   Future<void> _toggle(_MenuDish d) async {
+    // Protección: ignora toques repetidos mientras el cambio sigue en curso.
+    if (!_toggling.add(d.id)) return;
     final nuevo = !d.available;
     setState(() => d.available = nuevo);
     try {
@@ -73,12 +77,16 @@ class _MenuScreenState extends State<MenuScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => d.available = !nuevo);
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-        backgroundColor: AppColors.surfaceHigh,
-        behavior: SnackBarBehavior.floating,
-        content: Text('No se pudo actualizar: $e',
-            style: TextStyle(color: Colors.white, fontSize: context.s(15))),
-      ));
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          backgroundColor: AppColors.surfaceHigh,
+          behavior: SnackBarBehavior.floating,
+          content: Text('No se pudo actualizar: ${friendlyError(e)}',
+              style: TextStyle(color: Colors.white, fontSize: context.s(15))),
+        ));
+    } finally {
+      _toggling.remove(d.id);
     }
   }
 
@@ -127,24 +135,7 @@ class _MenuScreenState extends State<MenuScreen> {
           child: CircularProgressIndicator(color: AppColors.redLight));
     }
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(_error!,
-                style: TextStyle(
-                    fontSize: context.s(16), color: AppColors.textMuted)),
-            SizedBox(height: context.s(16)),
-            TvButton(
-              label: 'Reintentar',
-              icon: Icons.refresh,
-              style: TvButtonStyle.outline,
-              height: context.s(48),
-              onPressed: _load,
-            ),
-          ],
-        ),
-      );
+      return ErrorState(message: _error!, onRetry: _load);
     }
     if (rows.isEmpty) return const EmptyState(message: 'Sin platillos');
     return ListView.builder(

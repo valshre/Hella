@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../services/auth_service.dart';
+import '../services/error_utils.dart';
 import '../services/settings_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
@@ -135,6 +136,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
   AuthSession? _session;
   String? get _token => _session?.token;
   bool _loggingOut = false;
+  bool _openingRecipe = false; // evita abrir varios diálogos de receta
   bool _booting = true; // resolviendo la sesión guardada
 
   List<_Order> _orders = [];
@@ -281,14 +283,16 @@ class _ComandasScreenState extends State<ComandasScreen> {
     try {
       final data = await _request('GET', '/kds/pedidos');
       if (data is! List) throw _ApiError('Respuesta inesperada del servidor.');
+      // Un pedido malformado se ignora sin tumbar todo el tablero.
+      final parsed = parseRows(data, _Order.fromJson);
+      if (data.isNotEmpty && parsed.isEmpty) {
+        throw _ApiError('Respuesta inesperada del servidor.');
+      }
       if (!mounted) return;
       setState(() {
         // Los pedidos ya completados salen del tablero.
-        _orders = data
-            .cast<Map<String, dynamic>>()
-            .map(_Order.fromJson)
-            .where((o) => o.status != OrderStatus.completado)
-            .toList();
+        _orders =
+            parsed.where((o) => o.status != OrderStatus.completado).toList();
         _loading = false;
         _error = null;
         _offline = false;
@@ -297,7 +301,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        if (_orders.isEmpty && !silent) _error = '$e';
+        if (_orders.isEmpty && !silent) _error = friendlyError(e);
       });
       if (silent && !_offline) {
         _offline = true;
@@ -350,17 +354,26 @@ class _ComandasScreenState extends State<ComandasScreen> {
   }
 
   Future<void> _openRecipe(_Dish d) async {
+    // Protección: un solo diálogo a la vez aunque se presione OK varias veces.
+    if (_openingRecipe) return;
+    _openingRecipe = true;
     try {
       final data = await _request('GET', '/kds/receta/${d.platilloId}');
+      if (data is! Map) throw _ApiError('Respuesta inesperada del servidor.');
       if (!mounted) return;
       showDialog(
         context: context,
-        builder: (_) => RecipeModal(receta: data as Map<String, dynamic>),
+        builder: (_) => RecipeModal(receta: Map<String, dynamic>.from(data)),
       );
     } on _ApiError catch (e) {
+      if (e.status == 401) return; // ya redirige al login
       _showToast(e.status == 404
           ? '${d.name} no tiene receta registrada.'
           : 'No se pudo cargar la receta.');
+    } catch (_) {
+      _showToast('No se pudo cargar la receta.');
+    } finally {
+      _openingRecipe = false;
     }
   }
 
@@ -395,23 +408,10 @@ class _ComandasScreenState extends State<ComandasScreen> {
           child: CircularProgressIndicator(color: Colors.white));
     }
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(_error!,
-                style: TextStyle(color: Colors.white, fontSize: context.s(18))),
-            SizedBox(height: context.s(16)),
-            TvButton(
-              label: 'Reintentar',
-              icon: Icons.refresh,
-              style: TvButtonStyle.primary,
-              height: context.s(54),
-              fontSize: context.s(16),
-              onPressed: _session == null ? _init : _load,
-            ),
-          ],
-        ),
+      return ErrorState(
+        message: _error!,
+        prominent: true,
+        onRetry: _session == null ? _init : _load,
       );
     }
     if (visible.isEmpty) {
@@ -419,6 +419,9 @@ class _ComandasScreenState extends State<ComandasScreen> {
     }
     return ListView.separated(
       scrollDirection: Axis.horizontal,
+      // Mantiene construidas las tarjetas vecinas para que el control remoto
+      // (←/→) siempre encuentre la siguiente tarjeta.
+      cacheExtent: context.s(1200),
       itemCount: visible.length,
       separatorBuilder: (_, __) => SizedBox(width: context.s(18)),
       itemBuilder: (_, i) => _OrderCard(
@@ -445,7 +448,9 @@ class _ComandasScreenState extends State<ComandasScreen> {
 
   Widget _board(BuildContext context) {
     final visible = _visible;
-    final kitchenNotes = SettingsScope.of(context).notes.trim();
+    final kitchenNotes = (SettingsScope.maybeOf(context)?.notes ??
+            SettingsController.defaultNotes)
+        .trim();
     return Stack(
       children: [
         Padding(

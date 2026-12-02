@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
@@ -32,6 +33,7 @@ class _RecetasScreenState extends State<RecetasScreen> {
   List<_Recipe> _recipes = [];
   bool _loading = true;
   String? _error;
+  bool _opening = false; // abriendo una receta (evita diálogos duplicados)
 
   String _category = _all;
   String _query = '';
@@ -62,31 +64,38 @@ class _RecetasScreenState extends State<RecetasScreen> {
       final data = await HellaApi.platillosRaw();
       if (!mounted) return;
       setState(() {
-        _recipes = data.map(_Recipe.fromJson).toList();
+        _recipes = parseRows(data, _Recipe.fromJson);
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = '$e';
+        _error = friendlyError(e);
         _loading = false;
       });
     }
   }
 
   Future<void> _open(_Recipe r) async {
+    // Protección: un solo diálogo a la vez aunque se presione OK varias veces.
+    if (_opening) return;
+    _opening = true;
     try {
       final receta = await HellaApi.kdsReceta(r.id);
       if (!mounted) return;
       showDialog(context: context, builder: (_) => RecipeModal(receta: receta));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-        backgroundColor: AppColors.surfaceHigh,
-        behavior: SnackBarBehavior.floating,
-        content: Text('$e',
-            style: TextStyle(color: Colors.white, fontSize: context.s(15))),
-      ));
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          backgroundColor: AppColors.surfaceHigh,
+          behavior: SnackBarBehavior.floating,
+          content: Text(friendlyError(e),
+              style: TextStyle(color: Colors.white, fontSize: context.s(15))),
+        ));
+    } finally {
+      _opening = false;
     }
   }
 
@@ -133,24 +142,7 @@ class _RecetasScreenState extends State<RecetasScreen> {
           child: CircularProgressIndicator(color: AppColors.redLight));
     }
     if (_error != null) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(_error!,
-                style: TextStyle(
-                    fontSize: context.s(16), color: AppColors.textMuted)),
-            SizedBox(height: context.s(16)),
-            TvButton(
-              label: 'Reintentar',
-              icon: Icons.refresh,
-              style: TvButtonStyle.outline,
-              height: context.s(48),
-              onPressed: _load,
-            ),
-          ],
-        ),
-      );
+      return ErrorState(message: _error!, onRetry: _load);
     }
     if (items.isEmpty) {
       return const EmptyState(message: 'No se encontraron recetas');

@@ -137,6 +137,39 @@ router.post('/cliente/pedidos', verificarToken, async (req, res) => {
   });
 });
 
+// NUEVO: Historial de pedidos del cliente autenticado.
+//  - usuario_id SIEMPRE viene del token (nunca de la URL ni del body), así que
+//    cada cliente solo puede ver SUS pedidos.
+//  - El total se calcula en la BD con los precios guardados en detalle_pedido.
+router.get('/cliente/pedidos', verificarToken, async (req, res) => {
+  const result = await pool.query(
+    `SELECT
+       p.id AS pedido_id,
+       p.estado,
+       p.hora_recepcion,
+       p.hora_finalizacion,
+       COALESCE(SUM(dp.cantidad * dp.precio_unitario), 0) AS total,
+       COALESCE(
+         json_agg(
+           json_build_object(
+             'platillo_nombre', pl.nombre,
+             'cantidad', dp.cantidad,
+             'precio_unitario', dp.precio_unitario
+           )
+         ) FILTER (WHERE dp.id IS NOT NULL),
+         '[]'::json
+       ) AS platillos
+     FROM public.pedidos p
+     LEFT JOIN public.detalle_pedido dp ON dp.pedido_id = p.id
+     LEFT JOIN public.platillos pl ON pl.id = dp.platillo_id
+     WHERE p.usuario_id = $1
+     GROUP BY p.id
+     ORDER BY p.hora_recepcion DESC;`,
+    [req.usuario.id]
+  );
+  res.json(result.rows);
+});
+
 // ==========================================
 // 2. MÓDULO DEL CHEF (SDK / PANTALLA INTELIGENTE KDS)
 //    Todo /kds/* exige sesión válida y rol Chef o Administrador.

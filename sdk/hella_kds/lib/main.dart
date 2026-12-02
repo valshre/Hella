@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'screens/ajustes_screen.dart';
 import 'screens/comandas_screen.dart';
 import 'screens/historial_screen.dart';
 import 'screens/menu_screen.dart';
@@ -9,10 +8,12 @@ import 'services/settings_controller.dart';
 import 'theme/app_theme.dart';
 import 'widgets/tv_widgets.dart';
 import 'screens/login_screen.dart';
+import 'services/error_utils.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final settings = await SettingsController.load(); // ajustes guardados
+  installGlobalErrorHandling(); // import 'services/error_utils.dart';
   runApp(HellaKdsApp(settings: settings));
 }
 
@@ -67,7 +68,6 @@ class _MainLayoutState extends State<MainLayout> {
     RecetasScreen(),
     MenuScreen(),
     HistorialScreen(),
-    AjustesScreen(),
   ];
 
   int _currentIndex = 0;

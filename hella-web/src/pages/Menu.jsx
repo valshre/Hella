@@ -3,10 +3,11 @@ import PageHero from '../components/PageHero.jsx'
 import CtaBanner from '../components/CtaBanner.jsx'
 import MenuDom from '../components/MenuDom.jsx'
 import DynamicEventMenu from '../components/DynamicEventMenu.jsx'
-import PedidoCliente from './PedidoCliente.jsx' // Importamos el componente de pedidos para usuarios registrados
+import PedidoCliente from './PedidoCliente.jsx' // Componente de pedidos para usuarios registrados
+import HistorialCliente from './HistorialCliente.jsx' // Historial de pedidos del cliente
 
 export default function Menu() {
-  // Estado para controlar qué pestaña está activa: 'general', 'eventos' o 'pedidos'
+  // Pestaña activa: 'general', 'eventos', 'pedidos' o 'historial'
   const [activeMenuTab, setActiveMenuTab] = useState('general')
 
   return (
@@ -31,7 +32,7 @@ export default function Menu() {
           >
             Menú Fijo General
           </button>
-          
+
           <button
             onClick={() => setActiveMenuTab('eventos')}
             className={`rounded-full px-6 py-2.5 text-sm font-medium transition-all duration-300 ${
@@ -53,14 +54,26 @@ export default function Menu() {
           >
             Realizar Pedido
           </button>
+
+          <button
+            onClick={() => setActiveMenuTab('historial')}
+            className={`rounded-full px-6 py-2.5 text-sm font-medium transition-all duration-300 ${
+              activeMenuTab === 'historial'
+                ? 'bg-brand text-stone-50 shadow-sm'
+                : 'text-stone-500 hover:text-stone-900'
+            }`}
+          >
+            Mi Historial
+          </button>
         </div>
       </div>
 
-      {/* RENDERIZADO CONDICIONAL DE LOS MENÚS Y PEDIDOS */}
+      {/* RENDERIZADO CONDICIONAL DE LOS MENÚS, PEDIDOS E HISTORIAL */}
       <div className="transition-all duration-500">
         {activeMenuTab === 'general' && <MenuDom />}
         {activeMenuTab === 'eventos' && <DynamicEventMenu />}
         {activeMenuTab === 'pedidos' && <PedidoCliente />}
+        {activeMenuTab === 'historial' && <HistorialCliente />}
       </div>
 
       <div className="mx-auto max-w-5xl px-4 md:px-8 pb-12">

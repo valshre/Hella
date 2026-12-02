@@ -32,7 +32,13 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<void> _restore() async {
-    final s = await AuthService.load();
+    AuthSession? s;
+
+    try {
+      s = await AuthService.load();
+    } catch (_) {
+      s = null; // nunca dejar la app atascada en el spinner
+    }
 
     AuthService.session.value = (s != null && s.isChef) ? s : null;
 
@@ -116,6 +122,28 @@ class _LoginScreenState extends State<LoginScreen> {
   ) {
     if (event is KeyDownEvent) {
       final key = event.logicalKey;
+
+      // ↑/↓ mueven el foco entre campos y botón sin quedar atrapados.
+      if (key == LogicalKeyboardKey.arrowDown) {
+        return node.focusInDirection(TraversalDirection.down)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+
+      if (key == LogicalKeyboardKey.arrowUp) {
+        return node.focusInDirection(TraversalDirection.up)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+
+      // → al final del texto de la contraseña salta al ojo de mostrar/ocultar.
+      if (key == LogicalKeyboardKey.arrowRight &&
+          identical(node, _passFocus) &&
+          _passCtrl.selection.isCollapsed &&
+          _passCtrl.selection.baseOffset >= _passCtrl.text.length) {
+        _visibilityFocus.requestFocus();
+        return KeyEventResult.handled;
+      }
 
       final isSelect = key == LogicalKeyboardKey.select ||
           key == LogicalKeyboardKey.enter ||
@@ -220,6 +248,14 @@ class _LoginScreenState extends State<LoginScreen> {
         setState(() {
           _loading = false;
         });
+
+        // Los campos estaban deshabilitados mientras cargaba y perdieron el
+        // foco: lo devolvemos para que el control remoto siga funcionando.
+        if (AuthService.session.value == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_loading) _passFocus.requestFocus();
+          });
+        }
       }
     }
   }

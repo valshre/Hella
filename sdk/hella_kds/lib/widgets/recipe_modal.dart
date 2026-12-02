@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-class RecipeModal extends StatelessWidget {
+class RecipeModal extends StatefulWidget {
   const RecipeModal({super.key, this.receta});
 
   /// Fila de `recetas` + platillo_nombre + imagen_url (GET /kds/receta/:id).
@@ -50,16 +51,61 @@ class RecipeModal extends StatelessWidget {
   }
 
   @override
+  State<RecipeModal> createState() => _RecipeModalState();
+}
+
+class _RecipeModalState extends State<RecipeModal> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // Control remoto: ↑/↓ desplazan la receta; al llegar al borde, el foco
+  // pasa entre el botón de cerrar (arriba) y «Cerrar receta» (abajo).
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!_scroll.hasClients) return KeyEventResult.ignored;
+    final pos = _scroll.position;
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.arrowDown &&
+        pos.pixels < pos.maxScrollExtent) {
+      _scroll.animateTo(
+        (pos.pixels + 120).clamp(0.0, pos.maxScrollExtent),
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOut,
+      );
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp && pos.pixels > 0) {
+      _scroll.animateTo(
+        (pos.pixels - 120).clamp(0.0, pos.maxScrollExtent),
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOut,
+      );
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final r = receta;
+    final r = widget.receta;
     final titulo = '${r?['platillo_nombre'] ?? 'Pasta Alfredo'}';
 
     // ⚠️ Ajusta estas claves a las columnas reales de tu tabla `recetas`.
     final ingredientes =
-        r == null ? const [] : _asList(r['ingredientes'], kind: 'ing');
+        r == null
+            ? const []
+            : RecipeModal._asList(r['ingredientes'], kind: 'ing');
     final pasos = r == null
         ? const []
-        : _asList(
+        : RecipeModal._asList(
             r['pasos_elaboracion'] ??
                 r['pasos'] ??
                 r['preparacion'] ??
@@ -70,10 +116,15 @@ class RecipeModal extends StatelessWidget {
     return Dialog(
       backgroundColor: const Color(0xFF1E1E1E),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Container(
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _onKey,
+        child: Container(
         width: 500,
         padding: const EdgeInsets.all(24),
         child: SingleChildScrollView(
+          controller: _scroll,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -93,6 +144,8 @@ class RecipeModal extends StatelessWidget {
                     ],
                   ),
                   IconButton(
+                    // Foco inicial arriba: la receta abre en su primera línea.
+                    autofocus: true,
                     icon: const Icon(Icons.close, color: Colors.white),
                     onPressed: () => Navigator.pop(context),
                   ),
@@ -158,6 +211,7 @@ class RecipeModal extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }

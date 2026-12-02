@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 
 // ─────────────────────────────────────────────────────────────
@@ -322,16 +323,51 @@ class TvTextField extends StatefulWidget {
 }
 
 class _TvTextFieldState extends State<TvTextField> {
-  final FocusNode _node = FocusNode();
+  late final FocusNode _node;
 
   @override
   void initState() {
     super.initState();
-    _node.addListener(() => setState(() {}));
+    _node = FocusNode(debugLabel: 'TvTextField', onKeyEvent: _onKey);
+    _node.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (mounted) setState(() {});
+  }
+
+  // Control remoto: OK/Select abre el teclado; ↑/↓ sacan el foco del campo
+  // (en campos de una línea) para que nunca quede atrapado.
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final single = widget.maxLines == 1;
+
+    final isSelect = key == LogicalKeyboardKey.select ||
+        (single &&
+            (key == LogicalKeyboardKey.enter ||
+                key == LogicalKeyboardKey.numpadEnter));
+    if (isSelect) {
+      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+      return KeyEventResult.handled;
+    }
+
+    if (single && key == LogicalKeyboardKey.arrowDown) {
+      return node.focusInDirection(TraversalDirection.down)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    if (single && key == LogicalKeyboardKey.arrowUp) {
+      return node.focusInDirection(TraversalDirection.up)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   void dispose() {
+    _node.removeListener(_onFocusChange);
     _node.dispose();
     super.dispose();
   }
@@ -368,6 +404,10 @@ class _TvTextFieldState extends State<TvTextField> {
               maxLines: widget.maxLines,
               minLines: multi ? widget.maxLines : 1,
               onChanged: widget.onChanged,
+              // Al terminar de escribir, el foco baja al siguiente elemento.
+              onSubmitted: multi
+                  ? null
+                  : (_) => _node.focusInDirection(TraversalDirection.down),
               cursorColor: Colors.white,
               style: TextStyle(color: Colors.white, fontSize: context.s(16)),
               decoration: InputDecoration.collapsed(
@@ -408,16 +448,21 @@ class TvDropdown extends StatefulWidget {
 }
 
 class _TvDropdownState extends State<TvDropdown> {
-  final FocusNode _node = FocusNode();
+  final FocusNode _node = FocusNode(debugLabel: 'TvDropdown');
 
   @override
   void initState() {
     super.initState();
-    _node.addListener(() => setState(() {}));
+    _node.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _node.removeListener(_onFocusChange);
     _node.dispose();
     super.dispose();
   }
@@ -440,7 +485,9 @@ class _TvDropdownState extends State<TvDropdown> {
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           focusNode: _node,
-          value: widget.value,
+          // Protección: si el valor no está en la lista, Flutter lanzaría una
+          // aserción; así simplemente se muestra sin selección.
+          value: widget.items.contains(widget.value) ? widget.value : null,
           isExpanded: widget.width != null,
           dropdownColor: AppColors.surfaceHigh,
           iconEnabledColor: Colors.white,
@@ -449,9 +496,11 @@ class _TvDropdownState extends State<TvDropdown> {
           items: widget.items
               .map((e) => DropdownMenuItem(value: e, child: Text(e)))
               .toList(),
-          onChanged: (v) {
-            if (v != null) widget.onChanged(v);
-          },
+          onChanged: widget.items.isEmpty
+              ? null
+              : (v) {
+                  if (v != null) widget.onChanged(v);
+                },
         ),
       ),
     );
@@ -518,6 +567,47 @@ class EmptyState extends StatelessWidget {
           Text(message,
               style: TextStyle(
                   fontSize: context.s(16), color: AppColors.textMuted)),
+        ],
+      ),
+    );
+  }
+}
+
+/// Estado de error con botón «Reintentar». Reemplaza el bloque repetido en
+/// cada pantalla manteniendo exactamente el mismo aspecto.
+/// [prominent] = true usa el estilo grande de Comandas.
+class ErrorState extends StatelessWidget {
+  const ErrorState({
+    super.key,
+    required this.message,
+    required this.onRetry,
+    this.prominent = false,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final bool prominent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(message,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: context.s(prominent ? 18 : 16),
+                  color: prominent ? Colors.white : AppColors.textMuted)),
+          SizedBox(height: context.s(16)),
+          TvButton(
+            label: 'Reintentar',
+            icon: Icons.refresh,
+            style: prominent ? TvButtonStyle.primary : TvButtonStyle.outline,
+            height: context.s(prominent ? 54 : 48),
+            fontSize: prominent ? context.s(16) : null,
+            onPressed: onRetry,
+          ),
         ],
       ),
     );
