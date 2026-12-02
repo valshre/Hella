@@ -20,7 +20,7 @@ class _Entry {
         '${j['zona_domicilio'] ?? '-'}',
         _hhmm(j['hora_recepcion']),
         _hhmm(j['hora_finalizacion']),
-        (j['total_platillos'] as num?)?.toInt() ?? 0,
+        (j['total_platillos'] as num?)?.toInt() ?? 1,
         Priority.values.firstWhere(
             (p) => p.name == '${j['prioridad']}'.toLowerCase(),
             orElse: () => Priority.normal),

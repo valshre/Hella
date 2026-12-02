@@ -1,102 +1,134 @@
+// authRoutes.js  (ARCHIVO EDITADO - mismas rutas: POST /register y POST /login, montadas en /api)
 import express from 'express';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import pool from './config/db.js'; // Conexión a PostgreSQL
+import { randomBytes } from 'node:crypto';
+import pool from './config/db.js';
+import config from './config/env.js';
+import { firmarToken, verificarTokenOpcional, ROLES } from './middleware/auth.js';
+import { limiteLoginIp, limiteLoginCorreo, limiteRegistro } from './middleware/seguridad.js';
+import { AppError, peticionInvalida, prohibido } from './middleware/errores.js';
+import { cuerpoComoObjeto, texto, correo, contrasena, contrasenaLogin } from './utils/validar.js';
+import { logSeguridad } from './utils/logger.js';
 
 const router = express.Router();
 
-// Llave secreta para firmar el token (en producción debe ir en el archivo .env)
-const SECRET_KEY = 'clave_secreta_hella_2026';
-router.post('/register', async (req, res) => {
-    const { nombre, email, password, rol } = req.body;
+const COSTO_BCRYPT = 12;
+const MSG_CREDENCIALES = 'El correo o la contraseña son incorrectos.';
 
-    try {
-        // 1. Verificar si el correo ya existe
-        const usuarioExistente = await pool.query('SELECT * FROM usuarios WHERE email = $1', [email]);
-        if (usuarioExistente.rows.length > 0) {
-            return res.status(400).json({ error: "Este correo ya está registrado." });
-        }
+// Hash "señuelo": si el correo no existe igualmente gastamos el mismo tiempo de bcrypt,
+// para que no se pueda adivinar qué correos están registrados midiendo la respuesta.
+let hashSenuelo;
+const obtenerHashSenuelo = async () => {
+  hashSenuelo ??= await bcrypt.hash(randomBytes(16).toString('hex'), 10);
+  return hashSenuelo;
+};
 
-        // 2. Encriptar la contraseña (Bcrypt)
-        const saltRounds = 10;
-        const hashedPassword = await bcrypt.hash(password, saltRounds);
+// ---------------------------------------------------------------------------
+// POST /api/register
+// ---------------------------------------------------------------------------
+router.post('/register', limiteRegistro, verificarTokenOpcional, async (req, res) => {
+  const body = cuerpoComoObjeto(req);
 
-        // 3. Insertar el nuevo usuario y obtener su ID generado
-        const nuevoUsuario = await pool.query(
-            'INSERT INTO usuarios (nombre, email, password) VALUES ($1, $2, $3) RETURNING id',
-            [nombre, email, hashedPassword]
-        );
-        const usuarioId = nuevoUsuario.rows[0].id;
+  const nombre = texto(body.nombre, 'nombre', { min: 2, max: 100 });
+  const email = correo(body.email, 'email');
+  const password = contrasena(body.password, { email });
+  const rolSolicitado = texto(body.rol ?? ROLES.USUARIO, 'rol', { max: 50 });
 
-        // 4. Buscar el ID del rol seleccionado
-        const rolQuery = await pool.query('SELECT id FROM roles WHERE nombre = $1', [rol]);
-        const rolId = rolQuery.rows[0].id;
+  // A01: el cliente NO puede autoasignarse Administrador/Chef. Solo un Administrador
+  // autenticado puede crear cuentas con roles privilegiados.
+  const esAdmin = req.usuario?.roles?.includes(ROLES.ADMIN) === true;
+  if (!config.rolesRegistroPublico.includes(rolSolicitado) && !esAdmin) {
+    logSeguridad('registro_rol_no_permitido', req, { rolSolicitado });
+    throw prohibido('No tienes permiso para registrar una cuenta con ese rol.', 'ROL_NO_PERMITIDO');
+  }
 
-        // 5. Vincular al usuario con su rol en la tabla intermedia
-        await pool.query(
-            'INSERT INTO usuario_rol (usuario_id, rol_id) VALUES ($1, $2)',
-            [usuarioId, rolId]
-        );
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
 
-        res.status(201).json({ mensaje: "Usuario registrado con éxito." });
-    } catch (error) {
-        console.error("Error en registro:", error);
-        res.status(500).json({ error: "Error en el servidor al registrar usuario." });
+    const existente = await client.query('SELECT 1 FROM usuarios WHERE email = $1', [email]);
+    if (existente.rows.length > 0) {
+      await client.query('ROLLBACK');
+      throw peticionInvalida('Este correo ya está registrado.', 'CORREO_DUPLICADO');
     }
+
+    const rolQuery = await client.query('SELECT id FROM roles WHERE nombre = $1', [rolSolicitado]);
+    if (rolQuery.rows.length === 0) {
+      await client.query('ROLLBACK');
+      throw peticionInvalida('El rol seleccionado no es válido.', 'ROL_INVALIDO');
+    }
+
+    const hashedPassword = await bcrypt.hash(password, COSTO_BCRYPT);
+
+    const nuevo = await client.query(
+      'INSERT INTO usuarios (nombre, email, password) VALUES ($1, $2, $3) RETURNING id',
+      [nombre, email, hashedPassword]
+    );
+    await client.query('INSERT INTO usuario_rol (usuario_id, rol_id) VALUES ($1, $2)', [
+      nuevo.rows[0].id,
+      rolQuery.rows[0].id,
+    ]);
+
+    await client.query('COMMIT');
+    logSeguridad('registro_exitoso', req, { nuevoUsuarioId: nuevo.rows[0].id, rol: rolSolicitado });
+    return res.status(201).json({ mensaje: 'Usuario registrado con éxito.' });
+  } catch (err) {
+    if (!(err instanceof AppError)) await client.query('ROLLBACK').catch(() => {});
+    // Carrera: dos registros simultáneos con el mismo correo
+    if (err?.code === '23505') throw peticionInvalida('Este correo ya está registrado.', 'CORREO_DUPLICADO');
+    throw err;
+  } finally {
+    client.release();
+  }
 });
-router.post('/login', async (req, res) => {
-    const { email, password } = req.body;
 
-    try {
-        // 1. Modificamos la consulta para traer también 'deshabilitado_en'
-        const query = `
-            SELECT u.id, u.password, u.nombre, u.email, r.nombre AS rol, u.deshabilitado_en 
-            FROM usuarios u 
-            JOIN usuario_rol ur ON u.id = ur.usuario_id 
-            JOIN roles r ON ur.rol_id = r.id 
-            WHERE u.email = $1
-        `;
-        const { rows } = await pool.query(query, [email]);
-        const usuario = rows[0];
+// ---------------------------------------------------------------------------
+// POST /api/login
+// ---------------------------------------------------------------------------
+router.post('/login', limiteLoginIp, limiteLoginCorreo, async (req, res) => {
+  const body = cuerpoComoObjeto(req);
 
-        // 2. Validar si el correo existe
-        if (!usuario) {
-            return res.status(401).json({ error: "El correo o la contraseña son incorrectos." });
-        }
+  if (typeof body.email !== 'string' || body.email.length > 150)
+    throw new AppError(401, MSG_CREDENCIALES, 'CREDENCIALES_INVALIDAS');
+  const email = body.email.trim();
+  const password = contrasenaLogin(body.password);
 
-        // 3. ¡NUEVO! Bloqueo estricto si el usuario está inhabilitado
-        if (usuario.deshabilitado_en !== null) {
-            return res.status(403).json({ 
-                error: "Tu cuenta ha sido suspendida. Contacta a un administrador." 
-            });
-        }
+  const { rows } = await pool.query(
+    `SELECT u.id, u.password, u.nombre, u.email, r.nombre AS rol, u.deshabilitado_en
+       FROM usuarios u
+       JOIN usuario_rol ur ON u.id = ur.usuario_id
+       JOIN roles r ON ur.rol_id = r.id
+      WHERE u.email = $1`,
+    [email]
+  );
+  const usuario = rows[0];
 
-        // 4. Validar la contraseña
-        const passwordValida = await bcrypt.compare(password, usuario.password);
-        if (!passwordValida) {
-            return res.status(401).json({ error: "El correo o la contraseña son incorrectos." });
-        }
+  // Siempre ejecutamos bcrypt.compare (con señuelo si no existe) -> tiempo constante.
+  const hash = usuario?.password ?? (await obtenerHashSenuelo());
+  const passwordValida = await bcrypt.compare(password, hash);
 
-        // 5. Generar el Token (Solo llega aquí si está activo y la contraseña es correcta)
-        const token = jwt.sign(
-            { id: usuario.id, rol: usuario.rol },
-            SECRET_KEY,
-            { expiresIn: '2h' }
-        );
+  if (!usuario || !passwordValida) {
+    logSeguridad('login_fallido', req);
+    throw new AppError(401, MSG_CREDENCIALES, 'CREDENCIALES_INVALIDAS');
+  }
 
-        // 6. Enviar respuesta exitosa
-        res.status(200).json({ 
-            mensaje: "Inicio de sesión exitoso", 
-            token: token, 
-            rol: usuario.rol,
-            nombre: usuario.nombre,
-            email: usuario.email
-        });
+  // La suspensión solo se informa a quien demostró conocer la contraseña
+  // (antes se revelaba sin autenticar, permitiendo enumerar cuentas).
+  if (usuario.deshabilitado_en !== null) {
+    logSeguridad('login_cuenta_suspendida', req, { usuarioId: usuario.id });
+    throw new AppError(403, 'Tu cuenta ha sido suspendida. Contacta a un administrador.', 'CUENTA_SUSPENDIDA');
+  }
 
-    } catch (error) {
-        console.error("Error en el login:", error);
-        res.status(500).json({ error: "Hubo un problema en el servidor." });
-    }
+  const token = firmarToken({ id: usuario.id, rol: usuario.rol });
+  logSeguridad('login_exitoso', req, { usuarioId: usuario.id });
+
+  return res.status(200).json({
+    mensaje: 'Inicio de sesión exitoso',
+    token,
+    rol: usuario.rol,
+    nombre: usuario.nombre,
+    email: usuario.email,
+  });
 });
 
 export default router;

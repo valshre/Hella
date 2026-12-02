@@ -1,16 +1,20 @@
-import { Client } from '@elastic/elasticsearch';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import 'dotenv/config';
+import { Client } from '@elastic/elasticsearch';
+
+if (!process.env.ELASTIC_NODE || !process.env.ELASTIC_API_KEY) {
+  console.error('Define ELASTIC_NODE y ELASTIC_API_KEY en tu .env antes de ejecutar este script.');
+  process.exit(1);
+}
+const client = new Client({
+  node: process.env.ELASTIC_NODE,
+  auth: { apiKey: process.env.ELASTIC_API_KEY }
+});
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const client = new Client({
-  node: 'https://my-elasticsearch-project-b2a097.es.us-central1.gcp.elastic.cloud:443',
-  auth: {
-    apiKey: 'bHdIMUVaOEJHLThrU00wQklFYWw6VnJMZWZySXlPV2xfbnNYcHB0UjROZw=='
-  }
-});
 
 async function indexarTodo() {
   const indice = 'hella-todo-sitio';

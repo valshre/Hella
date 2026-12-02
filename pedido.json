@@ -1,0 +1,14 @@
+{
+  "usuario_id": 3,
+  "zona_domicilio": "PRUEBA",
+  "numero_comensales": 1,
+  "notas_especiales": "PRUEBA-AUDITORIA",
+  "prioridad": "Normal",
+  "items": [
+    {
+      "platillo_id": 3,
+      "cantidad": 1,
+      "precio_unitario": 0.01
+    }
+  ]
+}

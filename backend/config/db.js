@@ -1,31 +1,39 @@
+// config/db.js  (ARCHIVO EDITADO - mismo export por defecto: pool)
 import pg from 'pg';
-import dotenv from 'dotenv';
-
-// Cargar las variables de entorno
-dotenv.config();
+import config from './env.js';
 
 const { Pool } = pg;
 
-// Configurar el conjunto de conexiones (Pool) a PostgreSQL
+const ssl = config.db.ssl
+  ? { rejectUnauthorized: config.db.sslRechazarNoAutorizado, ...(config.db.sslCa ? { ca: config.db.sslCa } : {}) }
+  : false;
+
 const pool = new Pool({
-    user: process.env.DB_USER,
-    host: process.env.DB_HOST,
-    database: process.env.DB_NAME,
-    password: process.env.DB_PASSWORD,
-    port: process.env.DB_PORT,
-    ssl: {
-        rejectUnauthorized: false
-    }
+  user: config.db.user,
+  host: config.db.host,
+  database: config.db.database,
+  password: config.db.password,
+  port: config.db.port,
+  ssl,
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+  statement_timeout: 15000, // corta consultas colgadas (mitiga DoS)
+  query_timeout: 20000,
 });
 
-// Comprobar la conexión al iniciar el servidor
-pool.connect((err, client, release) => {
-    if (err) {
-        console.error('Error conectando a la base de datos PostgreSQL:', err.stack);
-    } else {
-        console.log('Conexión exitosa a la base de datos PostgreSQL: hella_auth');
-    }
-    if (client) release(); // Liberar el cliente tras la prueba
+// Un error en un cliente inactivo NO debe tumbar el proceso ni filtrar datos.
+pool.on('error', (err) => {
+  console.error(JSON.stringify({ nivel: 'error', evento: 'db_pool_error', codigo: err.code, mensaje: err.message }));
 });
+
+if (!config.esTest) {
+  pool
+    .query('SELECT 1')
+    .then(() => console.log('Conexión exitosa a la base de datos PostgreSQL'))
+    .catch((err) =>
+      console.error(JSON.stringify({ nivel: 'error', evento: 'db_conexion', codigo: err.code, mensaje: err.message }))
+    );
+}
 
 export default pool;

@@ -1,351 +1,265 @@
+// server.js  (ARCHIVO EDITADO - mismas rutas y respuestas; se añade seguridad)
 import express from 'express';
-import cors from 'cors';
 import { Resend } from 'resend';
 import { Client } from '@elastic/elasticsearch';
 
-// ==========================
-// IMPORTAR RUTAS Y DEPENDENCIAS DE SEGURIDAD
-// ==========================
-import authRoutes from './authRoutes.js'; 
+import config from './config/env.js';
+import pool from './config/db.js';
+import authRoutes from './authRoutes.js';
 import routes from './routes.js';
-import jwt from 'jsonwebtoken'; // <-- NUEVO: Para verificar el token
-import pool from './config/db.js'; // <-- NUEVO: Conexión a tu BD PostgreSQL
+import { verificarToken, verificarTokenOpcional, requerirRol, ROLES } from './middleware/auth.js';
+import {
+  cabecerasSeguras, corsEstricto, sinCache, cuerpoSeguro,
+  limiteGlobal, limiteContacto, limiteBusqueda,
+} from './middleware/seguridad.js';
+import {
+  AppError, asignarIdSolicitud, rutaNoEncontrada, manejadorErrores,
+  peticionInvalida, noEncontrado, enviarError,
+} from './middleware/errores.js';
+import { cuerpoComoObjeto, texto, correo, idParametro, escaparHtml, unaLinea } from './utils/validar.js';
+import { logError, logInfo, logSeguridad } from './utils/logger.js';
 
 const app = express();
-const SECRET_KEY = 'clave_secreta_hella_2026'; // Debe coincidir con la de authRoutes
 
 // ==========================
-// MIDDLEWARES
+// SEGURIDAD BASE
 // ==========================
-const allowedOrigins = [
-  'https://hella-cyan.vercel.app',
-  /^http:\/\/localhost:\d+$/ 
-];
-app.use(cors({
-  origin: (origin, callback) => {
-    // Permitir peticiones sin origen (como herramientas de prueba o apps nativas)
-    if (!origin) return callback(null, true);
-    
-    // Verificar si el origen coincide con la lista permitida o la expresión regular
-    const isAllowed = allowedOrigins.some(allowed => 
-      typeof allowed === 'string' ? allowed === origin : allowed.test(origin)
-    );
-
-    if (isAllowed) {
-      callback(null, true);
-    } else {
-      callback(new Error('No permitido por políticas de CORS'));
-    }
-  },
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  credentials: true
-}));
-
-app.use(express.json());
+app.disable('x-powered-by');
+app.set('trust proxy', 1); // Render/Vercel/Nginx: necesario para que el rate-limit use la IP real
+app.use(asignarIdSolicitud);
+app.use(cabecerasSeguras);
+app.use(corsEstricto);
+app.use(limiteGlobal);
+app.use(express.json({ limit: '100kb' })); // evita cuerpos gigantes (DoS)
+app.use(cuerpoSeguro);
+app.use(['/api', '/sdk'], sinCache);
 
 // ==========================
-// ACTIVAR RUTAS DE AUTENTICACIÓN
+// RUTAS DE AUTENTICACIÓN Y SDK
 // ==========================
 app.use('/api', authRoutes);
 app.use('/sdk', routes);
-// ==========================
-// RESEND
-// ==========================
-const resend = new Resend(process.env.RESEND_API_KEY);
 
 // ==========================
-// ELASTICSEARCH
+// RESEND / ELASTICSEARCH (creación perezosa: si falta config no se cae el servidor)
 // ==========================
-const client = new Client({
-  node: 'https://my-elasticsearch-project-ec2f3b.es.us-central1.gcp.elastic.cloud:443',
-  auth: {
-    apiKey: 'U2d3SHhwOEJUQ0pRazdZVkpwcjU6bm5ROHFBTWxneEx6eGpzSnV1ekRGQQ=='
+let resend;
+const obtenerResend = () => {
+  if (!config.correo.apiKey) throw new AppError(503, 'El servicio de correo no está disponible por el momento', 'CORREO_NO_DISPONIBLE');
+  resend ??= new Resend(config.correo.apiKey);
+  return resend;
+};
+
+let elastic;
+const obtenerElastic = () => {
+  if (!config.elastic.node || !config.elastic.apiKey)
+    throw new AppError(503, 'El buscador no está disponible por el momento', 'BUSCADOR_NO_DISPONIBLE');
+  elastic ??= new Client({
+    node: config.elastic.node,
+    auth: { apiKey: config.elastic.apiKey },
+    requestTimeout: 8000,
+    maxRetries: 1,
+  });
+  return elastic;
+};
+
+// ==========================
+// RUTA CONTACTO
+// ==========================
+app.post('/api/contacto', limiteContacto, verificarTokenOpcional, async (req, res) => {
+  const body = cuerpoComoObjeto(req);
+  let nombre;
+  let email;
+
+  if (req.usuario) {
+    // Con sesión válida se usan los datos REALES de la BD, ignorando al frontend
+    nombre = req.usuario.nombre;
+    email = req.usuario.email;
+  } else {
+    nombre = texto(body.nombre, 'nombre', { min: 2, max: 100 });
+    email = correo(body.correo, 'correo');
   }
-});
+  const asunto = texto(body.asunto, 'asunto', { max: 60 });
+  const mensaje = texto(body.mensaje, 'mensaje', { min: 5, max: 5000, multilinea: true });
+  const fecha = texto(body.fecha === undefined || body.fecha === null ? undefined : String(body.fecha), 'fecha', { requerido: false, max: 40 });
+  const invitados = texto(
+    body.invitados === undefined || body.invitados === null ? undefined : String(body.invitados),
+    'invitados', { requerido: false, max: 10 }
+  );
 
-// ==========================
-// PROBAR CONEXIÓN ELASTIC
-// ==========================
-client.info()
-  .then(response => {
-    console.log(' Conexión exitosa a Elastic Cloud');
-  })
-  .catch(error => {
-    console.error('Error conectando a Elastic:', error.message);
+  // A03: todo dato del usuario se escapa antes de entrar al HTML del correo
+  const e = escaparHtml;
+  const html = `
+    <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
+      <div style="background-color: #E60000; padding: 25px; text-align: center;">
+        <h1 style="color: #ffffff; margin: 0; font-size: 24px; letter-spacing: 1px; text-transform: uppercase;">Nueva ${e(asunto)}</h1>
+      </div>
+      <div style="padding: 30px; background-color: #ffffff;">
+        <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px;">👤 Datos del Cliente</h3>
+        <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Nombre:</strong> ${e(nombre)}</p>
+        <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Correo:</strong> ${e(email)}</p>
+        ${asunto === 'Reservacion' ? `
+          <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px; margin-top: 25px;">📅 Detalles del Evento</h3>
+          <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Fecha:</strong> ${e(fecha || 'No especificada')}</p>
+          <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Nº de Invitados:</strong> ${e(invitados || 'No especificados')}</p>
+        ` : ''}
+        <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px; margin-top: 25px;">📝 Mensaje / Detalles</h3>
+        <div style="background-color: #f9fafb; border-left: 4px solid #E60000; padding: 15px; border-radius: 0 8px 8px 0; margin-top: 15px;">
+          <p style="color: #4b5563; font-size: 15px; line-height: 1.6; margin: 0; white-space: pre-wrap;">${e(mensaje)}</p>
+        </div>
+      </div>
+      <div style="background-color: #f3f4f6; padding: 15px; text-align: center;">
+        <p style="color: #6b7280; font-size: 12px; margin: 0;">Este mensaje fue enviado automáticamente desde el formulario web de <strong>HELLA</strong>.</p>
+      </div>
+    </div>`;
+
+  const { error } = await obtenerResend().emails.send({
+    from: config.correo.de,
+    to: config.correo.para,
+    subject: unaLinea(`Nueva solicitud de ${asunto} - ${nombre}`).slice(0, 200),
+    html,
   });
 
-// ==========================
-// RUTA CONTACTO (SEGURIZADA)
-// ==========================
-app.post('/api/contacto', async (req, res) => {
-  try {
-    // 1. Extraemos los campos del body
-    const { fecha, invitados, mensaje, asunto } = req.body;
-    let nombre = req.body.nombre;
-    let correo = req.body.correo;
-    let usuario_id = null;
-
-    // 2. VERIFICACIÓN DE SEGURIDAD (JWT)
-    const authHeader = req.headers['authorization'];
-    
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1];
-      
-      try {
-        // Extraemos el ID del token
-        const decoded = jwt.verify(token, SECRET_KEY);
-        usuario_id = decoded.id;
-        
-        // Consultamos la BD para obtener la información REAL, ignorando al frontend
-        const result = await pool.query('SELECT nombre, email FROM usuarios WHERE id = $1', [usuario_id]);
-        
-        if (result.rows.length > 0) {
-          nombre = result.rows[0].nombre;
-          correo = result.rows[0].email;
-        }
-      } catch (tokenError) {
-        // Rechazamos peticiones con tokens manipulados o expirados
-        return res.status(401).json({ error: "Sesión inválida o expirada. Vuelve a iniciar sesión." });
-      }
-    }
-
-    // 3. Validación básica de datos obligatorios
-    if (!nombre || !correo || !asunto || !mensaje) {
-      return res.status(400).json({ error: "Faltan datos obligatorios." });
-    }
-
-  // 4. Enviar correo vía Resend con los datos validados y un hermoso diseño HTML
-    const data = await resend.emails.send({
-      from: 'HELLA <onboarding@resend.dev>',
-      to: ['valecorts6@gmail.com'],
-      subject: `Nueva solicitud de ${asunto} - ${nombre}`, // Asunto dinámico
-      html: `
-        <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-          
-          <!-- Encabezado Rojo -->
-          <div style="background-color: #E60000; padding: 25px; text-align: center;">
-            <h1 style="color: #ffffff; margin: 0; font-size: 24px; letter-spacing: 1px; text-transform: uppercase;">Nueva ${asunto}</h1>
-          </div>
-          
-          <!-- Contenido -->
-          <div style="padding: 30px; background-color: #ffffff;">
-            
-            <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px;">👤 Datos del Cliente</h3>
-            <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Nombre:</strong> ${nombre}</p>
-            <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Correo:</strong> ${correo}</p>
-
-            <!-- Renderizado dinámico: Solo aparece si es Reservación -->
-            ${asunto === 'Reservacion' ? `
-              <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px; margin-top: 25px;">📅 Detalles del Evento</h3>
-              <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Fecha:</strong> ${fecha || 'No especificada'}</p>
-              <p style="color: #374151; font-size: 15px; margin: 8px 0;"><strong>Nº de Invitados:</strong> ${invitados || 'No especificados'}</p>
-            ` : ''}
-
-            <h3 style="color: #E60000; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; font-size: 18px; margin-top: 25px;">📝 Mensaje / Detalles</h3>
-            <div style="background-color: #f9fafb; border-left: 4px solid #E60000; padding: 15px; border-radius: 0 8px 8px 0; margin-top: 15px;">
-              <p style="color: #4b5563; font-size: 15px; line-height: 1.6; margin: 0; white-space: pre-wrap;">${mensaje}</p>
-            </div>
-            
-          </div>
-          
-          <!-- Pie de página -->
-          <div style="background-color: #f3f4f6; padding: 15px; text-align: center;">
-            <p style="color: #6b7280; font-size: 12px; margin: 0;">Este mensaje fue enviado automáticamente desde el formulario web de <strong>HELLA</strong>.</p>
-          </div>
-
-        </div>
-      `
-    });
-    return res.status(200).json({
-      success: true,
-      data
-    });
-
-  } catch (error) {
-    console.error(' Error en endpoint de contacto:', error);
-    return res.status(500).json({
-      success: false,
-      error: error.message
-    });
+  if (error) {
+    logError('resend_error', new Error(error.message || 'Error de Resend'), req);
+    throw new AppError(502, 'No pudimos enviar tu mensaje. Intenta de nuevo más tarde.', 'CORREO_FALLIDO');
   }
+
+  // Ya no se devuelve la respuesta cruda del proveedor (filtraba IDs internos).
+  return res.status(200).json({ success: true, mensaje: 'Solicitud enviada correctamente.' });
 });
 
 // ==========================
-// RUTA BUSCADOR ULTRA-FLEXIBLE
+// RUTA BUSCADOR
 // ==========================
-app.get('/api/buscar', async (req, res) => {
-  try {
-    const { q } = req.query;
-    if (!q) {
-      return res.status(400).json({ error: 'Debes escribir algo para buscar' });
-    }
+app.get('/api/buscar', limiteBusqueda, async (req, res) => {
+  const { q } = req.query;
+  if (typeof q !== 'string' || !q.trim()) throw peticionInvalida('Debes escribir algo para buscar');
+  if (q.length > 100) throw peticionInvalida('La búsqueda es demasiado larga');
 
-    // 1. Transformamos la búsqueda. 
-    // Ejemplo: Si el usuario escribe "pan num", se convierte en "*pan* AND *num*"
-    const busquedaComodines = q.trim().split(/\s+/).map(palabra => `*${palabra}*`).join(' AND ');
+  // A03: se eliminan operadores de Lucene (: ( ) [ ] " \ ~ ^ * ? / AND OR ...). Solo letras y números.
+  const palabras = (q.normalize('NFKC').match(/[\p{L}\p{N}]+/gu) || [])
+    .filter((p) => !['AND', 'OR', 'NOT', 'TO'].includes(p))
+    .slice(0, 5)
+    .map((p) => p.slice(0, 30));
+  if (palabras.length === 0) throw peticionInvalida('Debes escribir algo para buscar');
 
-    // 2. Buscamos usando query_string, que acepta los asteriscos para buscar fragmentos
-    const result = await client.search({
-      index: 'hella-todo-sitio',
-      query: {
-        query_string: {
-          query: busquedaComodines,
-          fields: ['titulo^3', 'descripcion^2', 'contenido'] // Busca en los tres campos a la vez
-        }
-      }
-    });
+  const busquedaComodines = palabras.map((p) => `*${p}*`).join(' AND ');
 
-    const hits = result.hits.hits.map(hit => ({
+  const result = await obtenerElastic().search({
+    index: config.elastic.indice,
+    size: 20,
+    _source: ['titulo', 'descripcion', 'ruta'],
+    query: {
+      query_string: {
+        query: busquedaComodines,
+        fields: ['titulo^3', 'descripcion^2', 'contenido'],
+        allow_leading_wildcard: true,
+      },
+    },
+  });
+
+  return res.json(
+    result.hits.hits.map((hit) => ({
       id: hit._id,
-      titulo: hit._source.titulo,           
-      descripcion: hit._source.descripcion, 
-      ruta: hit._source.ruta                
-    }));
-
-    return res.json(hits);
-
-  } catch (error) {
-    console.error('Error en Elasticsearch:', error);
-    return res.status(500).json({ error: 'Error al realizar la búsqueda' });
-  }
-});
-// ==========================
-// RUTA ADMIN: LISTA DE USUARIOS
-// ==========================
-app.get('/api/admin/usuarios', async (req, res) => {
-  try {
-    const authHeader = req.headers['authorization'];
-    if (!authHeader) return res.status(401).json({ error: "No autorizado" });
-
-    // Traemos todos los usuarios, su rol y su estado actual
-    const query = `
-      SELECT u.id, u.nombre, u.email, u.deshabilitado_en, r.nombre AS rol 
-      FROM usuarios u 
-      JOIN usuario_rol ur ON u.id = ur.usuario_id 
-      JOIN roles r ON ur.rol_id = r.id
-      ORDER BY u.id ASC;
-    `;
-    const resultado = await pool.query(query);
-    res.status(200).json(resultado.rows);
-
-  } catch (error) {
-    console.error("Error obteniendo usuarios:", error);
-    res.status(500).json({ error: "Error al obtener usuarios." });
-  }
+      titulo: hit._source.titulo,
+      descripcion: hit._source.descripcion,
+      ruta: hit._source.ruta,
+    }))
+  );
 });
 
 // ==========================
-// RUTA ADMIN: HABILITAR/INHABILITAR USUARIO
+// RUTAS ADMIN (sesión válida + rol Administrador, verificado contra la BD)
 // ==========================
-app.put('/api/admin/usuarios/:id/toggle', async (req, res) => {
-  try {
-    const authHeader = req.headers['authorization'];
-    if (!authHeader) return res.status(401).json({ error: "No autorizado" });
+const soloAdmin = [verificarToken, requerirRol(ROLES.ADMIN)];
 
-    const usuarioId = req.params.id;
+app.get('/api/admin/usuarios', ...soloAdmin, async (req, res) => {
+  const resultado = await pool.query(`
+    SELECT u.id, u.nombre, u.email, u.deshabilitado_en, r.nombre AS rol
+    FROM usuarios u
+    JOIN usuario_rol ur ON u.id = ur.usuario_id
+    JOIN roles r ON ur.rol_id = r.id
+    ORDER BY u.id ASC;
+  `);
+  res.status(200).json(resultado.rows);
+});
 
-    // 1. Revisamos el estado actual del usuario
-    const checkQuery = 'SELECT deshabilitado_en FROM usuarios WHERE id = $1';
-    const checkResult = await pool.query(checkQuery, [usuarioId]);
-    
-    if (checkResult.rows.length === 0) {
-      return res.status(404).json({ error: "Usuario no encontrado" });
-    }
+app.put('/api/admin/usuarios/:id/toggle', ...soloAdmin, async (req, res) => {
+  const usuarioId = idParametro(req.params.id);
 
-    const estaDeshabilitado = checkResult.rows[0].deshabilitado_en !== null;
+  // Evita que el admin se bloquee a sí mismo y deje el sistema sin administradores
+  if (usuarioId === req.usuario.id)
+    throw new AppError(400, 'No puedes inhabilitar tu propia cuenta.', 'AUTO_INHABILITACION');
 
-    // 2. Invertimos el estado (Si está inhabilitado, lo volvemos NULL. Si está activo, le ponemos la fecha actual)
-    const updateQuery = `
-      UPDATE usuarios 
-      SET deshabilitado_en = CASE WHEN $2::boolean THEN NULL ELSE CURRENT_TIMESTAMP END
+  // Un solo UPDATE atómico (sin condición de carrera entre leer y escribir)
+  const r = await pool.query(
+    `UPDATE usuarios
+        SET deshabilitado_en = CASE WHEN deshabilitado_en IS NULL THEN CURRENT_TIMESTAMP ELSE NULL END
       WHERE id = $1
-    `;
-    
-    await pool.query(updateQuery, [usuarioId, estaDeshabilitado]);
+      RETURNING deshabilitado_en`,
+    [usuarioId]
+  );
+  if (r.rows.length === 0) throw noEncontrado('Usuario no encontrado', 'USUARIO_NO_ENCONTRADO');
 
-    res.status(200).json({ mensaje: "Estado del usuario actualizado correctamente." });
-
-  } catch (error) {
-    console.error("Error al cambiar estado del usuario:", error);
-    res.status(500).json({ error: "Error interno al actualizar usuario." });
-  }
+  logSeguridad('admin_toggle_usuario', req, { objetivoId: usuarioId, deshabilitado: r.rows[0].deshabilitado_en !== null });
+  res.status(200).json({ mensaje: 'Estado del usuario actualizado correctamente.' });
 });
-// ==========================
-// RUTA ADMIN: ESTADÍSTICAS
-// ==========================
-app.get('/api/admin/stats', async (req, res) => {
-  try {
-    // 1. Verificación de seguridad (Opcional pero recomendada: verificar que el token sea de un Admin)
-    const authHeader = req.headers['authorization'];
-    if (!authHeader) return res.status(401).json({ error: "No autorizado" });
-    // Aquí podrías desencriptar el JWT y validar que el rol sea 'Administrador'
 
-    // 2. Consulta real: Conteo de usuarios agrupados por rol
-    const queryUsuarios = `
-      SELECT r.nombre AS rol, COUNT(u.id) AS cantidad 
-      FROM roles r
-      LEFT JOIN usuario_rol ur ON r.id = ur.rol_id
-      LEFT JOIN usuarios u ON ur.usuario_id = u.id
-      GROUP BY r.nombre;
-    `;
-    const resultadoUsuarios = await pool.query(queryUsuarios);
-
-    // 3. (Opcional) Si en el futuro creas una tabla 'contactos' o 'reservas', aquí harías el COUNT:
-    // const queryReservas = 'SELECT COUNT(*) as total FROM reservas';
-    // const totalReservas = await pool.query(queryReservas);
-
-    res.status(200).json({
-      usuarios: resultadoUsuarios.rows.map(row => ({
-        rol: row.rol,
-        cantidad: parseInt(row.cantidad) // PostgreSQL devuelve los COUNT como strings, hay que parsearlos
-      }))
-    });
-
-  } catch (error) {
-    console.error("Error obteniendo estadísticas:", error);
-    res.status(500).json({ error: "Error interno del servidor." });
-  }
+app.get('/api/admin/stats', ...soloAdmin, async (req, res) => {
+  const r = await pool.query(`
+    SELECT r.nombre AS rol, COUNT(u.id) AS cantidad
+    FROM roles r
+    LEFT JOIN usuario_rol ur ON r.id = ur.rol_id
+    LEFT JOIN usuarios u ON ur.usuario_id = u.id
+    GROUP BY r.nombre;
+  `);
+  res.status(200).json({
+    usuarios: r.rows.map((row) => ({ rol: row.rol, cantidad: parseInt(row.cantidad, 10) })),
+  });
 });
 
 // ==========================
-// RUTA TEST
+// RUTA TEST (health check)
 // ==========================
 app.get('/', (req, res) => {
   res.send('Backend funcionando correctamente');
 });
 
 // ==========================
-// MANEJO GLOBAL DE ERRORES
+// 404 Y MANEJO GLOBAL DE ERRORES (siempre al final)
 // ==========================
-app.use((err, req, res, next) => {
-  console.error(' Error global:', err.stack);
-  res.status(500).json({
-    success: false,
-    message: 'Algo salió mal en el servidor'
-  });
-});
+app.use(rutaNoEncontrada);
+app.use(manejadorErrores);
+
+export default app;
 
 // ==========================
 // INICIAR SERVIDOR
 // ==========================
-const PORT = process.env.PORT || 3001;
+if (!config.esTest) {
+  const server = app.listen(config.puerto, () => {
+    logInfo('servidor_iniciado', { puerto: config.puerto });
+  });
 
-const server = app.listen(PORT, () => {
-  console.log(` Servidor corriendo en http://localhost:${PORT}`);
-});
+  // Timeouts contra conexiones lentas (Slowloris)
+  server.headersTimeout = 20000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 5000;
 
-// ==========================
-// EVITAR CIERRES
-// ==========================
-server.on('error', (err) => {
-  console.error('Error del servidor:', err);
-});
+  server.on('error', (err) => logError('servidor_error', err));
 
-process.on('uncaughtException', (err) => {
-  console.error('Error no capturado:', err);
-});
+  const apagar = (motivo, codigo) => {
+    logInfo('apagando', { motivo });
+    server.close(() => pool.end().finally(() => process.exit(codigo)));
+    setTimeout(() => process.exit(codigo), 10000).unref();
+  };
 
-process.on('unhandledRejection', (reason) => {
-  console.error('Promesa rechazada:', reason);
-});
+  process.on('SIGTERM', () => apagar('SIGTERM', 0));
+  process.on('SIGINT', () => apagar('SIGINT', 0));
+  // Tras una excepción no capturada el estado del proceso es incierto: se reinicia limpiamente.
+  process.on('uncaughtException', (err) => { logError('uncaughtException', err); apagar('uncaughtException', 1); });
+  process.on('unhandledRejection', (reason) => {
+    logError('unhandledRejection', reason instanceof Error ? reason : new Error(String(reason)));
+  });
+}

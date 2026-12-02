@@ -482,7 +482,6 @@ class _ComandasScreenState extends State<ComandasScreen> {
                   _chip('Todos', null),
                   _chip('Pendientes', OrderStatus.pendiente),
                   _chip('En preparación', OrderStatus.preparacion),
-                  _chip('Listos', OrderStatus.listo),
                 ],
               ),
               if (kitchenNotes.isNotEmpty) ...[

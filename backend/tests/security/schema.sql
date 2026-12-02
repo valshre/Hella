@@ -1,0 +1,14 @@
+CREATE TABLE roles (id SERIAL PRIMARY KEY, nombre VARCHAR(50) UNIQUE NOT NULL);
+CREATE TABLE usuarios (id SERIAL PRIMARY KEY, nombre VARCHAR(100) NOT NULL, email VARCHAR(150) UNIQUE NOT NULL, password VARCHAR(255) NOT NULL, deshabilitado_en TIMESTAMP NULL);
+CREATE TABLE usuario_rol (usuario_id INT REFERENCES usuarios(id) ON DELETE CASCADE, rol_id INT REFERENCES roles(id), PRIMARY KEY(usuario_id, rol_id));
+INSERT INTO roles(nombre) VALUES ('Administrador'),('Chef'),('Usuario');
+CREATE TABLE categorias (id SERIAL PRIMARY KEY, nombre TEXT, activo BOOLEAN DEFAULT true);
+CREATE TABLE platillos (id SERIAL PRIMARY KEY, nombre TEXT, descripcion TEXT, precio NUMERIC(10,2), imagen_url TEXT, categoria_id INT REFERENCES categorias(id), disponible BOOLEAN DEFAULT true);
+CREATE TABLE recetas (id SERIAL PRIMARY KEY, platillo_id INT REFERENCES platillos(id), tiempo_estimado_min INT, pasos TEXT);
+CREATE TABLE pedidos (id SERIAL PRIMARY KEY, usuario_id INT REFERENCES usuarios(id), zona_domicilio TEXT, numero_comensales INT, notas_especiales TEXT, prioridad VARCHAR(20) DEFAULT 'Normal', estado VARCHAR(30) DEFAULT 'Pendiente', hora_recepcion TIMESTAMP DEFAULT now(), hora_finalizacion TIMESTAMP);
+CREATE TABLE detalle_pedido (id SERIAL PRIMARY KEY, pedido_id INT REFERENCES pedidos(id), platillo_id INT REFERENCES platillos(id), cantidad INT, precio_unitario NUMERIC(10,2));
+CREATE TABLE historial_servicios (id SERIAL PRIMARY KEY, pedido_id INT REFERENCES pedidos(id), chef_id INT REFERENCES usuarios(id), resumen_platillos TEXT, completado_en TIMESTAMP);
+CREATE TABLE configuracion_estacion (id SERIAL PRIMARY KEY, nombre TEXT);
+INSERT INTO categorias(nombre) VALUES ('Fuertes');
+INSERT INTO platillos(nombre,descripcion,precio,categoria_id) VALUES ('Salmón','rico',250.50,1),('Res','rica',300,1);
+INSERT INTO recetas(platillo_id,tiempo_estimado_min) VALUES (1,30);

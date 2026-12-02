@@ -1,8 +1,14 @@
+
+import 'dotenv/config';
 import { Client } from '@elastic/elasticsearch';
 
+if (!process.env.ELASTIC_NODE || !process.env.ELASTIC_API_KEY) {
+  console.error('Define ELASTIC_NODE y ELASTIC_API_KEY en tu .env antes de ejecutar este script.');
+  process.exit(1);
+}
 const client = new Client({
-  node: 'https://my-elasticsearch-project-b2a097.es.us-central1.gcp.elastic.cloud:443',
-  auth: { apiKey: 'RFFIT0VaOEJHLThrU00wQjhFVGU6bWxXc1AwV0tCS1BJRFB3SlpnZTZPUQ==' }
+  node: process.env.ELASTIC_NODE,
+  auth: { apiKey: process.env.ELASTIC_API_KEY }
 });
 
 async function llenarDatos() {

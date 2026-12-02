@@ -1,12 +1,14 @@
+// generar.js  (ARCHIVO EDITADO - mismo nombre)
+// Uso: node generar.js "MiContraseñaSegura1"
+// La contraseña ya no está escrita en el código: se recibe por argumento.
 import bcrypt from 'bcrypt';
 
-async function crearHash() {
-    const passwordEnTextoPlano = 'password123';
-    const saltRounds = 10;
-    const hash = await bcrypt.hash(passwordEnTextoPlano, saltRounds);
-    
-    console.log("Copia este Hash e insértalo en tu base de datos:");
-    console.log(hash);
+const password = process.argv[2];
+if (!password) {
+  console.error('Uso: node generar.js "<contraseña>"');
+  process.exit(1);
 }
 
-crearHash();
+const hash = await bcrypt.hash(password, 12);
+console.log('Copia este hash e insértalo en tu base de datos:');
+console.log(hash);
