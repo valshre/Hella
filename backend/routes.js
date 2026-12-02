@@ -102,6 +102,7 @@ router.get('/platillos', async (req, res) => {
     SELECT p.*, c.nombre as categoria_nombre
     FROM public.platillos p
     LEFT JOIN public.categorias c ON p.categoria_id = c.id
+    WHERE p.eliminado_en IS NULL
     ORDER BY p.id ASC;
   `);
   res.json(result.rows);
@@ -225,7 +226,7 @@ router.patch('/kds/platillos/:id/toggle', async (req, res) => {
   const disponible = booleano(cuerpoComoObjeto(req).disponible, 'disponible');
 
   const result = await pool.query(
-    'UPDATE public.platillos SET disponible = $1 WHERE id = $2 RETURNING *',
+     'UPDATE public.platillos SET disponible = $1 WHERE id = $2 AND eliminado_en IS NULL RETURNING *',
     [disponible, id]
   );
   if (result.rows.length === 0) throw noEncontrado('Platillo no encontrado', 'PLATILLO_NO_ENCONTRADO');
@@ -356,5 +357,214 @@ router.get('/kds/historial', async (req, res) => {
 
 });
 
+// ==========================================
+// 3. GESTIÓN DE PLATILLOS Y RECETAS (WEB DEL CHEF)
+//    Todo /chef/* exige sesión válida y rol Chef o Administrador.
+// ==========================================
+router.use('/chef', verificarToken, requerirRol(ROLES.CHEF, ROLES.ADMIN));
+
+const precioValido = (v) => {
+  const n = typeof v === 'string' ? Number(v.replace(',', '.')) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 100000)
+    throw peticionInvalida('El precio no es válido', 'PRECIO_INVALIDO');
+  return Math.round(n * 100) / 100;
+};
+
+const urlOpcional = (v) => {
+  if (v === undefined || v === null || v === '') return null;
+  const s = texto(v, 'imagen_url', { max: 500 });
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    throw peticionInvalida('La URL de la imagen no es válida', 'URL_INVALIDA');
+  }
+  if (!['http:', 'https:'].includes(u.protocol))
+    throw peticionInvalida('La URL de la imagen debe ser http o https', 'URL_INVALIDA');
+  return s;
+};
+
+const leerPlatillo = (b) => ({
+  nombre: texto(b.nombre, 'nombre', { min: 2, max: 120 }),
+  descripcion:
+    texto(b.descripcion, 'descripcion', { requerido: false, max: 500, multilinea: true }) || null,
+  precio: precioValido(b.precio),
+  categoriaId: entero(b.categoria_id, 'categoria_id'),
+  disponible: b.disponible === undefined ? true : booleano(b.disponible, 'disponible'),
+  imagenUrl: urlOpcional(b.imagen_url),
+});
+
+const leerReceta = (r) => {
+  if (!r || typeof r !== 'object' || Array.isArray(r))
+    throw peticionInvalida('La receta no es válida');
+  return {
+    ingredientes: texto(r.ingredientes, 'ingredientes', { min: 3, max: 4000, multilinea: true }),
+    pasos: texto(r.pasos_elaboracion, 'pasos_elaboracion', { min: 3, max: 8000, multilinea: true }),
+    minutos: entero(r.tiempo_estimado_min, 'tiempo_estimado_min', { min: 1, max: 1000 }),
+  };
+};
+
+// Upsert sin depender de un UNIQUE en recetas.platillo_id.
+const guardarReceta = async (client, platilloId, r) => {
+  const upd = await client.query(
+    `UPDATE public.recetas
+        SET ingredientes = $2, pasos_elaboracion = $3, tiempo_estimado_min = $4
+      WHERE platillo_id = $1`,
+    [platilloId, r.ingredientes, r.pasos, r.minutos]
+  );
+  if (upd.rowCount === 0) {
+    await client.query(
+      `INSERT INTO public.recetas (platillo_id, ingredientes, pasos_elaboracion, tiempo_estimado_min)
+       VALUES ($1, $2, $3, $4)`,
+      [platilloId, r.ingredientes, r.pasos, r.minutos]
+    );
+  }
+};
+
+const categoriaActiva = async (client, id) => {
+  const { rows } = await client.query(
+    'SELECT 1 FROM public.categorias WHERE id = $1 AND activo = true',
+    [id]
+  );
+  if (rows.length === 0)
+    throw peticionInvalida('La categoría no existe o está inactiva', 'CATEGORIA_INVALIDA');
+};
+
+const conTransaccion = async (fn) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = await fn(client);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+// Lista platillos con su receta. ?incluir_baja=true muestra también los dados de baja.
+router.get('/chef/platillos', async (req, res) => {
+  const incluirBaja = req.query.incluir_baja === 'true';
+  const { rows } = await pool.query(
+    `SELECT p.id, p.categoria_id, c.nombre AS categoria_nombre, p.nombre, p.descripcion,
+            p.precio, p.disponible, p.imagen_url, p.eliminado_en,
+            (r.id IS NOT NULL) AS tiene_receta,
+            r.ingredientes, r.pasos_elaboracion, r.tiempo_estimado_min
+       FROM public.platillos p
+       LEFT JOIN public.categorias c ON c.id = p.categoria_id
+       LEFT JOIN public.recetas r ON r.platillo_id = p.id
+      WHERE ($1::boolean OR p.eliminado_en IS NULL)
+      ORDER BY (p.eliminado_en IS NOT NULL), c.nombre, p.nombre`,
+    [incluirBaja]
+  );
+  res.json(rows);
+});
+
+// Crear platillo (y, opcionalmente, su receta en la misma transacción).
+router.post('/chef/platillos', async (req, res) => {
+  const body = cuerpoComoObjeto(req);
+  const p = leerPlatillo(body);
+  const receta = body.receta == null ? null : leerReceta(body.receta);
+
+  const platillo = await conTransaccion(async (client) => {
+    await categoriaActiva(client, p.categoriaId);
+    const { rows } = await client.query(
+      `INSERT INTO public.platillos (categoria_id, nombre, descripcion, precio, disponible, imagen_url)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [p.categoriaId, p.nombre, p.descripcion, p.precio, p.disponible, p.imagenUrl]
+    );
+    if (receta) await guardarReceta(client, rows[0].id, receta);
+    return rows[0];
+  });
+
+  logSeguridad('platillo_creado', req, { platilloId: platillo.id, conReceta: receta !== null });
+  res.status(201).json({ message: 'Platillo creado', platillo });
+});
+
+// Editar platillo (y su receta si viene en el body).
+router.put('/chef/platillos/:id', async (req, res) => {
+  const id = idParametro(req.params.id);
+  const body = cuerpoComoObjeto(req);
+  const p = leerPlatillo(body);
+  const receta = body.receta == null ? null : leerReceta(body.receta);
+
+  const platillo = await conTransaccion(async (client) => {
+    await categoriaActiva(client, p.categoriaId);
+    const { rows } = await client.query(
+      `UPDATE public.platillos
+          SET categoria_id = $1, nombre = $2, descripcion = $3, precio = $4,
+              disponible = $5, imagen_url = $6
+        WHERE id = $7 AND eliminado_en IS NULL
+        RETURNING *`,
+      [p.categoriaId, p.nombre, p.descripcion, p.precio, p.disponible, p.imagenUrl, id]
+    );
+    if (rows.length === 0) throw noEncontrado('Platillo no encontrado', 'PLATILLO_NO_ENCONTRADO');
+    if (receta) await guardarReceta(client, id, receta);
+    return rows[0];
+  });
+
+  logSeguridad('platillo_editado', req, { platilloId: id });
+  res.json({ message: 'Platillo actualizado', platillo });
+});
+
+// Dar de baja un platillo (no se borra: conserva el historial de pedidos).
+router.delete('/chef/platillos/:id', async (req, res) => {
+  const id = idParametro(req.params.id);
+  const { rows } = await pool.query(
+    `UPDATE public.platillos
+        SET disponible = false, eliminado_en = CURRENT_TIMESTAMP
+      WHERE id = $1 AND eliminado_en IS NULL
+      RETURNING id`,
+    [id]
+  );
+  if (rows.length === 0) throw noEncontrado('Platillo no encontrado', 'PLATILLO_NO_ENCONTRADO');
+  logSeguridad('platillo_baja', req, { platilloId: id });
+  res.json({ message: 'Platillo dado de baja' });
+});
+
+// Restaurar un platillo dado de baja (queda NO disponible hasta activarlo).
+router.post('/chef/platillos/:id/restaurar', async (req, res) => {
+  const id = idParametro(req.params.id);
+  const { rows } = await pool.query(
+    `UPDATE public.platillos SET eliminado_en = NULL
+      WHERE id = $1 AND eliminado_en IS NOT NULL
+      RETURNING *`,
+    [id]
+  );
+  if (rows.length === 0) throw noEncontrado('Platillo no encontrado', 'PLATILLO_NO_ENCONTRADO');
+  logSeguridad('platillo_restaurado', req, { platilloId: id });
+  res.json({ message: 'Platillo restaurado', platillo: rows[0] });
+});
+
+// Crear o editar solo la receta de un platillo.
+router.put('/chef/recetas/:platillo_id', async (req, res) => {
+  const platilloId = idParametro(req.params.platillo_id, 'platillo_id');
+  const receta = leerReceta(cuerpoComoObjeto(req));
+
+  await conTransaccion(async (client) => {
+    const { rows } = await client.query(
+      'SELECT 1 FROM public.platillos WHERE id = $1 AND eliminado_en IS NULL',
+      [platilloId]
+    );
+    if (rows.length === 0) throw noEncontrado('Platillo no encontrado', 'PLATILLO_NO_ENCONTRADO');
+    await guardarReceta(client, platilloId, receta);
+  });
+
+  logSeguridad('receta_guardada', req, { platilloId });
+  res.json({ message: 'Receta guardada' });
+});
+
+// Dar de baja la receta. Sin receta el platillo deja de poder pedirse.
+router.delete('/chef/recetas/:platillo_id', async (req, res) => {
+  const platilloId = idParametro(req.params.platillo_id, 'platillo_id');
+  const result = await pool.query('DELETE FROM public.recetas WHERE platillo_id = $1', [platilloId]);
+  if (result.rowCount === 0) throw noEncontrado('Receta no encontrada', 'RECETA_NO_ENCONTRADA');
+  logSeguridad('receta_baja', req, { platilloId });
+  res.json({ message: 'Receta dada de baja' });
+});
 
 export default router;

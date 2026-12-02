@@ -5,6 +5,7 @@ import 'screens/comandas_screen.dart';
 import 'screens/historial_screen.dart';
 import 'screens/menu_screen.dart';
 import 'screens/recetas_screen.dart';
+import 'screens/profile_screen.dart';
 import 'services/auth_service.dart';
 import 'services/settings_controller.dart';
 import 'theme/app_theme.dart';
@@ -12,13 +13,12 @@ import 'widgets/tv_widgets.dart';
 import 'screens/login_screen.dart';
 import 'services/error_utils.dart';
 import 'services/connectivity_service.dart';
-import 'screens/profile_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  installGlobalErrorHandling();
-  ConnectivityService.start(); // <-- nuevo
-  final settings = await SettingsController.load();
+  installGlobalErrorHandling(); // captura errores no controlados
+  ConnectivityService.start(); // monitorea la conexión a internet
+  final settings = await SettingsController.load(); // ajustes guardados
   runApp(HellaKdsApp(settings: settings));
 }
 
@@ -57,7 +57,6 @@ class MainLayout extends StatefulWidget {
 }
 
 class _MainLayoutState extends State<MainLayout> {
-  // Mismo orden que tu menú original (sin Ajustes).
   static const _items = [
     _NavItem('Comandas', Icons.grid_view_outlined, Icons.grid_view_rounded),
     _NavItem('Recetas', Icons.menu_book_outlined, Icons.menu_book),
@@ -210,36 +209,17 @@ class _SessionGuard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: ConnectivityService.online,
-      builder: (_, online, __) {
-        final color =
-            online ? AppColors.red : AppColors.textMuted; // rojo / gris
-        return Container(
-          padding: EdgeInsets.symmetric(
-              horizontal: context.s(14), vertical: context.s(8)),
-          decoration: BoxDecoration(
-            color: AppColors.surfaceHigh,
-            borderRadius: BorderRadius.circular(context.s(20)),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: context.s(9),
-                height: context.s(9),
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              ),
-              SizedBox(width: context.s(8)),
-              Text(online ? 'Conectado' : 'Desconectado',
-                  style: TextStyle(
-                      fontSize: context.s(14),
-                      fontWeight: FontWeight.w600,
-                      color: online ? Colors.white : AppColors.textMuted)),
-            ],
-          ),
-        );
+    return ValueListenableBuilder<AuthSession?>(
+      valueListenable: AuthService.session,
+      child: child,
+      builder: (_, s, c) {
+        if (s == null) return const SizedBox.shrink();
+        if (!s.isChef) {
+          WidgetsBinding.instance
+              .addPostFrameCallback((_) => AuthService.clear());
+          return const SizedBox.shrink();
+        }
+        return c!;
       },
     );
   }
@@ -293,32 +273,39 @@ class _TopBar extends StatelessWidget {
                     color: AppColors.textMuted, fontSize: context.s(16))),
           ),
           const Spacer(),
-          // Estado de conexión (conéctalo a tu backend cuando exista).
-          Container(
-            padding: EdgeInsets.symmetric(
-                horizontal: context.s(14), vertical: context.s(8)),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceHigh,
-              borderRadius: BorderRadius.circular(context.s(20)),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: context.s(9),
-                  height: context.s(9),
-                  decoration: const BoxDecoration(
-                      color: Colors.white, shape: BoxShape.circle),
+          // Estado de conexión: rojo = conectado, gris = desconectado.
+          ValueListenableBuilder<bool>(
+            valueListenable: ConnectivityService.online,
+            builder: (_, online, __) {
+              final color = online ? AppColors.red : AppColors.textMuted;
+              return Container(
+                padding: EdgeInsets.symmetric(
+                    horizontal: context.s(14), vertical: context.s(8)),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(context.s(20)),
+                  border: Border.all(color: AppColors.border),
                 ),
-                SizedBox(width: context.s(8)),
-                Text('Conectado',
-                    style: TextStyle(
-                        fontSize: context.s(14),
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white)),
-              ],
-            ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: context.s(9),
+                      height: context.s(9),
+                      decoration:
+                          BoxDecoration(color: color, shape: BoxShape.circle),
+                    ),
+                    SizedBox(width: context.s(8)),
+                    Text(online ? 'Conectado' : 'Desconectado',
+                        style: TextStyle(
+                            fontSize: context.s(14),
+                            fontWeight: FontWeight.w600,
+                            color:
+                                online ? Colors.white : AppColors.textMuted)),
+                  ],
+                ),
+              );
+            },
           ),
           SizedBox(width: context.s(20)),
           const _Clock(),

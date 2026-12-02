@@ -11,6 +11,7 @@ import Contact from './pages/Contact.jsx'
 import AvisoPrivacidad from './components/AvisoPrivacidad.jsx'
 import TerminosCondiciones from './components/TerminosCondiciones.jsx'
 import Register from './pages/Register.jsx'
+import ChefPlatillos from './pages/ChefPlatillos.jsx'
 
 // Nuevos componentes para la seguridad
 import Login from './pages/Login.jsx'
@@ -56,11 +57,10 @@ export default function App() {
             <Route path="/contacto" element={<Contact />} />
           </Route>
 
-          {/* RUTAS PROTEGIDAS - Nivel 2: Edición del sitio (Chefs y Administradores) */}
-          {/* Los chefs pueden editar recetas y menús */}
-          <Route element={<ProtectedRoute rolesPermitidos={['Administrador', 'Chef']} />}>
-            <Route path="/gestionar-menu" element={<GestionarMenu />} />
-          </Route>
+        {/* RUTAS PROTEGIDAS - Nivel 2: Chefs y Administradores */}
+<Route element={<ProtectedRoute rolesPermitidos={['Administrador', 'Chef']} />}>
+  <Route path="/chef/platillos" element={<ChefPlatillos />} />
+</Route>
 
           {/* RUTAS PROTEGIDAS - Nivel 3: Control Total (Solo Administradores) */}
           <Route element={<ProtectedRoute rolesPermitidos={['Administrador']} />}>

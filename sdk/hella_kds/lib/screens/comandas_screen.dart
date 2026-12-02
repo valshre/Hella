@@ -4,12 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../services/auth_service.dart';
 import '../services/error_utils.dart';
+import '../services/notification_sound.dart';
 import '../services/settings_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
+import '../widgets/tv_keyboard_field.dart';
 import '../widgets/tv_widgets.dart';
 import 'login_screen.dart';
-import '../widgets/tv_keyboard_field.dart';
 
 const _baseUrl = 'https://hella-i3o7.onrender.com/sdk';
 // Render (plan gratis) duerme el server: la 1ª petición puede tardar ~50 s.
@@ -69,7 +70,7 @@ class _Dish {
         (j['platillo_id'] as num).toInt(),
         (j['cantidad'] as num?)?.toInt() ?? 1,
         '${j['platillo_nombre'] ?? ''}',
-        // Si agregas 'tiene_receta' en el SQL (ver notas) se usa; si no, true.
+        // Si agregas 'tiene_receta' en el SQL se usa; si no, true.
         hasRecipe: j['tiene_receta'] as bool? ?? true,
       );
 }
@@ -78,6 +79,7 @@ class _Order {
   _Order({
     required this.dbId,
     required this.received,
+    required this.receivedAt,
     required this.client,
     required this.zone,
     required this.guests,
@@ -89,7 +91,8 @@ class _Order {
 
   final int dbId;
   String get id => '#$dbId';
-  final String received;
+  final String received; // hh:mm para mostrar
+  final DateTime? receivedAt; // para ordenar por llegada
   final String client;
   final String zone;
   final int guests;
@@ -113,6 +116,7 @@ class _Order {
     return _Order(
       dbId: (j['pedido_id'] as num).toInt(),
       received: hhmm,
+      receivedAt: dt,
       client: '${j['cliente_nombre'] ?? ''}',
       zone: '${j['zona_domicilio'] ?? ''}',
       guests: (j['numero_comensales'] as num?)?.toInt() ?? 0,
@@ -124,6 +128,21 @@ class _Order {
   }
 }
 
+// Orden de llegada: el más antiguo primero; empata por id.
+int _byArrival(_Order a, _Order b) {
+  final ta = a.receivedAt;
+  final tb = b.receivedAt;
+  if (ta != null && tb != null) {
+    final c = ta.compareTo(tb);
+    if (c != 0) return c;
+  } else if (ta != null) {
+    return -1;
+  } else if (tb != null) {
+    return 1;
+  }
+  return a.dbId.compareTo(b.dbId);
+}
+
 class ComandasScreen extends StatefulWidget {
   const ComandasScreen({super.key});
 
@@ -132,7 +151,9 @@ class ComandasScreen extends StatefulWidget {
 }
 
 class _ComandasScreenState extends State<ComandasScreen> {
-  static const _pollEvery = Duration(seconds: 15);
+  static const _pollEvery = Duration(seconds: 10);
+  static const _toastDuration = Duration(seconds: 4);
+  static const _maxQueuedToasts = 6;
 
   AuthSession? _session;
   String? get _token => _session?.token;
@@ -143,13 +164,20 @@ class _ComandasScreenState extends State<ComandasScreen> {
   List<_Order> _orders = [];
   final Set<int> _busy = {}; // pedidos con un PATCH en curso
 
+  // Detección de pedidos nuevos.
+  final Set<int> _seenIds = {}; // pedidos que ya se mostraron
+  bool _primed = false; // la 1ª carga no avisa (solo "siembra" los ids)
+
   bool _loading = true;
   String? _error; // error de la carga inicial
   bool _offline = false; // falló un refresco silencioso
 
   OrderStatus? _filter; // null = todos
   String _query = '';
+
+  // Avisos en cola: nunca se pisan entre sí.
   String? _toast;
+  final List<String> _toastQueue = [];
   Timer? _toastTimer;
   Timer? _pollTimer;
 
@@ -165,12 +193,17 @@ class _ComandasScreenState extends State<ComandasScreen> {
     final s = AuthService.session.value;
     if (s == null) {
       _pollTimer?.cancel();
+      _toastTimer?.cancel();
+      _toastQueue.clear();
+      _seenIds.clear();
+      _primed = false;
       _session = null;
       _loggingOut = false;
       _busy.clear();
       if (mounted) {
         setState(() {
           _orders = [];
+          _toast = null;
           _loading = true;
           _error = null;
         });
@@ -290,14 +323,27 @@ class _ComandasScreenState extends State<ComandasScreen> {
         throw _ApiError('Respuesta inesperada del servidor.');
       }
       if (!mounted) return;
+
+      // Los pedidos ya completados salen del tablero; el resto, en orden de llegada.
+      final active = parsed
+          .where((o) => o.status != OrderStatus.completado)
+          .toList()
+        ..sort(_byArrival);
+
+      // Detecta pedidos que no habíamos visto (solo después de la 1ª carga).
+      final fresh = active.where((o) => !_seenIds.contains(o.dbId)).toList();
+      _seenIds.addAll(active.map((o) => o.dbId));
+      final announce = _primed && fresh.isNotEmpty;
+      _primed = true;
+
       setState(() {
-        // Los pedidos ya completados salen del tablero.
-        _orders =
-            parsed.where((o) => o.status != OrderStatus.completado).toList();
+        _orders = active;
         _loading = false;
         _error = null;
         _offline = false;
       });
+
+      if (announce) _notifyNewOrders(fresh);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -309,6 +355,13 @@ class _ComandasScreenState extends State<ComandasScreen> {
         _showToast('Sin conexión. Reintentando…');
       }
     }
+  }
+
+  void _notifyNewOrders(List<_Order> fresh) {
+    NotificationSound.playNewOrder();
+    _showToast(fresh.length == 1
+        ? 'Nuevo pedido ${fresh.first.id} · ${fresh.first.client}'
+        : '${fresh.length} pedidos nuevos');
   }
 
   // Pendiente -> En preparación -> Completado
@@ -394,13 +447,25 @@ class _ComandasScreenState extends State<ComandasScreen> {
   int _count(OrderStatus? s) =>
       s == null ? _orders.length : _orders.where((o) => o.status == s).length;
 
+  // ── Avisos en cola ──────────────────────────────────────
   void _showToast(String message) {
     if (!mounted) return;
+    // Evita repetir el mismo aviso que ya está visible o en espera.
+    if (_toast == message || _toastQueue.contains(message)) return;
+    if (_toastQueue.length >= _maxQueuedToasts) _toastQueue.removeAt(0);
+    _toastQueue.add(message);
+    if (_toast == null) _nextToast();
+  }
+
+  void _nextToast() {
     _toastTimer?.cancel();
-    setState(() => _toast = message);
-    _toastTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _toast = null);
-    });
+    if (!mounted) return;
+    if (_toastQueue.isEmpty) {
+      if (_toast != null) setState(() => _toast = null);
+      return;
+    }
+    setState(() => _toast = _toastQueue.removeAt(0));
+    _toastTimer = Timer(_toastDuration, _nextToast);
   }
 
   Widget _body(List<_Order> visible) {
@@ -426,7 +491,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
       itemCount: visible.length,
       separatorBuilder: (_, __) => SizedBox(width: context.s(18)),
       itemBuilder: (_, i) => _OrderCard(
-        // La key conserva el foco del control remoto cuando llegan datos nuevos.
+        // La key conserva el foco y el scroll cuando llegan datos nuevos.
         key: ValueKey(visible[i].dbId),
         order: visible[i],
         onAdvance: () => _advance(visible[i]),
@@ -542,7 +607,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
                 : _Toast(
                     key: ValueKey(_toast),
                     message: _toast!,
-                    onClose: () => setState(() => _toast = null),
+                    onClose: _nextToast, // cierra este y pasa al siguiente
                   ),
           ),
         ),
