@@ -1,16 +1,32 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:audioplayers/audioplayers.dart';
 
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+
+/// Sonido de "nuevo pedido".
+///
+/// Cambios respecto a la versión anterior:
+///  - El WAV se escribe a un archivo temporal y se reproduce con
+///    `DeviceFileSource` (lo más fiable en Android TV). `BytesSource` queda
+///    como respaldo.
+///  - Se configura el AudioContext (uso "media", foco transitorio) para que
+///    el sistema no silencie el audio.
+///  - La suscripción a "terminó de sonar" se hace ANTES de reproducir.
+///  - Los errores ya NO se tragan en silencio: se imprimen con debugPrint
+///    (búscalos en logcat con el filtro "NotificationSound").
 class NotificationSound {
   NotificationSound._();
 
-  static final AudioPlayer _player = AudioPlayer();
+  static AudioPlayer? _player;
   static Uint8List? _wav;
+  static String? _path;
   static bool _playing = false;
   static bool _pending = false; // llegó otro pedido mientras sonaba
 
-  // Genera un WAV mono 16-bit: dos "ding-dong" seguidos.
+  // ── Generación del WAV (mono, 16 bit): dos "ding-dong" ──────────────
   static Uint8List _buildChime() {
     const rate = 22050;
     final samples = <int>[];
@@ -63,6 +79,61 @@ class NotificationSound {
     return b.buffer.asUint8List();
   }
 
+  // ── Preparación (una sola vez) ──────────────────────────────────────
+  static Future<AudioPlayer> _ensurePlayer() async {
+    final existing = _player;
+    if (existing != null) return existing;
+
+    _wav ??= _buildChime();
+
+    // Archivo temporal con el WAV.
+    if (_path == null) {
+      try {
+        final f = File('${Directory.systemTemp.path}/hella_new_order.wav');
+        await f.writeAsBytes(_wav!, flush: true);
+        _path = f.path;
+      } catch (e) {
+        debugPrint('[NotificationSound] no se pudo escribir el WAV: $e');
+      }
+    }
+
+    final p = AudioPlayer();
+    await p.setReleaseMode(ReleaseMode.stop);
+    try {
+      await p.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            usageType: AndroidUsageType.media,
+            contentType: AndroidContentType.sonification,
+            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('[NotificationSound] setAudioContext falló: $e');
+    }
+    _player = p;
+    return p;
+  }
+
+  static Future<void> _playSource(AudioPlayer p, Source src) async {
+    final done = Completer<void>();
+    final sub = p.onPlayerComplete.listen((_) {
+      if (!done.isCompleted) done.complete();
+    });
+    try {
+      await p.stop();
+      await p.setVolume(1.0);
+      await p.play(src);
+      await done.future.timeout(const Duration(seconds: 6));
+    } on TimeoutException {
+      // Sonó pero no llegó el evento de fin: no es un error.
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  // ── API pública ─────────────────────────────────────────────────────
   static Future<void> playNewOrder() async {
     // Si ya está sonando, no lo interrumpe: lo repite una vez al terminar.
     if (_playing) {
@@ -71,17 +142,43 @@ class NotificationSound {
     }
     _playing = true;
     try {
-      _wav ??= _buildChime();
-      await _player.play(BytesSource(_wav!), volume: 1.0);
-      await _player.onPlayerComplete.first.timeout(const Duration(seconds: 5));
-    } catch (_) {
-      // Un fallo de audio nunca debe afectar al tablero.
+      final p = await _ensurePlayer();
+
+      var ok = false;
+      if (_path != null) {
+        try {
+          await _playSource(p, DeviceFileSource(_path!));
+          ok = true;
+        } catch (e) {
+          debugPrint('[NotificationSound] DeviceFileSource falló: $e');
+        }
+      }
+      if (!ok) {
+        try {
+          await _playSource(p, BytesSource(_wav!));
+        } catch (e) {
+          debugPrint('[NotificationSound] BytesSource falló: $e');
+          // Recrea el reproductor en el siguiente intento.
+          try {
+            await p.dispose();
+          } catch (_) {}
+          _player = null;
+        }
+      }
+    } catch (e, st) {
+      // Un fallo de audio nunca debe afectar al tablero, pero sí se registra.
+      debugPrint('[NotificationSound] error: $e\n$st');
+      _player = null;
     } finally {
       _playing = false;
     }
+
     if (_pending) {
       _pending = false;
       await playNewOrder();
     }
   }
+
+  /// Para probar el sonido desde un botón (p. ej. en Ajustes).
+  static Future<void> test() => playNewOrder();
 }

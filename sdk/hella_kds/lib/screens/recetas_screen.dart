@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
+import '../widgets/auto_refresh.dart';
 import '../widgets/recipe_modal.dart';
 import '../widgets/tv_widgets.dart';
 import '../widgets/tv_keyboard_field.dart';
@@ -28,11 +29,15 @@ class RecetasScreen extends StatefulWidget {
   State<RecetasScreen> createState() => _RecetasScreenState();
 }
 
-class _RecetasScreenState extends State<RecetasScreen> {
+class _RecetasScreenState extends State<RecetasScreen>
+    with AutoRefresh<RecetasScreen> {
   static const _all = 'Todas las categorías';
+  static const _refreshEvery = Duration(seconds: 15);
 
   List<_Recipe> _recipes = [];
+  String _sig = ''; // firma de los datos: evita reconstruir si nada cambió
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
   bool _opening = false; // abriendo una receta (evita diálogos duplicados)
 
@@ -54,26 +59,45 @@ class _RecetasScreenState extends State<RecetasScreen> {
   void initState() {
     super.initState();
     _load();
+    startAutoRefresh(_refreshEvery);
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  Future<void> silentRefresh() => _load(silent: true);
+
+  Future<void> _load({bool silent = false}) async {
+    if (_refreshing) return;
+    _refreshing = true;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final data = await HellaApi.platillosRaw();
       if (!mounted) return;
+      final parsed = parseRows(data, _Recipe.fromJson);
+      final sig = parsed
+          .map((r) => '${r.id}|${r.title}|${r.category}|${r.subtitle}')
+          .join('~');
+      if (silent && sig == _sig && _error == null) return; // sin cambios
       setState(() {
-        _recipes = parseRows(data, _Recipe.fromJson);
+        _recipes = parsed;
+        _sig = sig;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
+      // Un refresco silencioso que falla no borra lo que ya se ve.
+      if (silent && _recipes.isNotEmpty) return;
       setState(() {
         _error = friendlyError(e);
         _loading = false;
       });
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -157,7 +181,11 @@ class _RecetasScreenState extends State<RecetasScreen> {
         mainAxisSpacing: context.s(18),
       ),
       itemCount: items.length,
-      itemBuilder: (_, i) => _card(context, items[i]),
+      // La key conserva el foco del control remoto cuando llegan datos nuevos.
+      itemBuilder: (_, i) => KeyedSubtree(
+        key: ValueKey(items[i].id),
+        child: _card(context, items[i]),
+      ),
     );
   }
 
@@ -192,6 +220,8 @@ class _RecetasScreenState extends State<RecetasScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(r.category.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           fontSize: context.s(11),
                           letterSpacing: 0.8,

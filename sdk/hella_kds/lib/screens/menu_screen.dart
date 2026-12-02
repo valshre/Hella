@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
+import '../widgets/auto_refresh.dart';
 import '../widgets/tv_widgets.dart';
 
 class _MenuDish {
@@ -26,11 +27,14 @@ class MenuScreen extends StatefulWidget {
   State<MenuScreen> createState() => _MenuScreenState();
 }
 
-class _MenuScreenState extends State<MenuScreen> {
+class _MenuScreenState extends State<MenuScreen> with AutoRefresh<MenuScreen> {
   static const _all = 'Todas las categorías';
+  static const _refreshEvery = Duration(seconds: 15);
 
   List<_MenuDish> _dishes = [];
+  String _sig = ''; // firma de los datos: evita reconstruir si nada cambió
   bool _loading = true;
+  bool _refreshing = false;
   String? _error;
   final Set<int> _toggling = {}; // platillos con un cambio en curso
 
@@ -43,26 +47,49 @@ class _MenuScreenState extends State<MenuScreen> {
   void initState() {
     super.initState();
     _load();
+    startAutoRefresh(_refreshEvery);
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  Future<void> silentRefresh() => _load(silent: true);
+
+  Future<void> _load({bool silent = false}) async {
+    if (_refreshing) return;
+    // No pisar un cambio optimista que aún no confirma el servidor.
+    if (silent && _toggling.isNotEmpty) return;
+    _refreshing = true;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final data = await HellaApi.platillosRaw();
       if (!mounted) return;
+      // Si el usuario cambió algo mientras llegaba la respuesta, se descarta.
+      if (silent && _toggling.isNotEmpty) return;
+      final parsed = parseRows(data, _MenuDish.fromJson);
+      final sig = parsed
+          .map((d) => '${d.id}|${d.name}|${d.category}|${d.available}')
+          .join('~');
+      if (silent && sig == _sig && _error == null) return; // sin cambios
       setState(() {
-        _dishes = parseRows(data, _MenuDish.fromJson);
+        _dishes = parsed;
+        _sig = sig;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
+      // Un refresco silencioso que falla no borra lo que ya se ve.
+      if (silent && _dishes.isNotEmpty) return;
       setState(() {
         _error = friendlyError(e);
         _loading = false;
       });
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -74,6 +101,7 @@ class _MenuScreenState extends State<MenuScreen> {
     setState(() => d.available = nuevo);
     try {
       await HellaApi.kdsTogglePlatillo(d.id, nuevo);
+      _sig = ''; // fuerza que el próximo refresco sincronice el estado real
     } catch (e) {
       if (!mounted) return;
       setState(() => d.available = !nuevo);
@@ -141,7 +169,11 @@ class _MenuScreenState extends State<MenuScreen> {
     return ListView.builder(
       padding: EdgeInsets.all(context.s(8)),
       itemCount: rows.length,
-      itemBuilder: (_, i) => _row(context, rows[i]),
+      // La key conserva el foco del control remoto cuando llegan datos nuevos.
+      itemBuilder: (_, i) => KeyedSubtree(
+        key: ValueKey(rows[i].id),
+        child: _row(context, rows[i]),
+      ),
     );
   }
 
@@ -205,11 +237,14 @@ class _MenuScreenState extends State<MenuScreen> {
                     size: context.s(20),
                     color: on ? Colors.white : AppColors.redLight),
                 SizedBox(width: context.s(8)),
-                Text(on ? 'Disponible' : 'No disponible',
-                    style: TextStyle(
-                        fontSize: context.s(15),
-                        fontWeight: FontWeight.w600,
-                        color: on ? Colors.white : AppColors.redLight)),
+                Flexible(
+                  child: Text(on ? 'Disponible' : 'No disponible',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: context.s(15),
+                          fontWeight: FontWeight.w600,
+                          color: on ? Colors.white : AppColors.redLight)),
+                ),
               ],
             ),
           ),

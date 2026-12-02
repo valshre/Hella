@@ -25,6 +25,11 @@ class TvKeyboardField extends StatefulWidget {
   final String actionLabel;
   final bool enabled;
 
+  /// `true` mientras hay un teclado abierto. Las pantallas con scroll (p. ej.
+  /// Perfil) lo escuchan para dejar espacio libre abajo y que el campo que
+  /// se está editando quede visible por encima del teclado.
+  static final ValueNotifier<bool> keyboardOpen = ValueNotifier<bool>(false);
+
   @override
   State<TvKeyboardField> createState() => _TvKeyboardFieldState();
 }
@@ -50,6 +55,7 @@ class _TvKeyboardFieldState extends State<TvKeyboardField> {
     _ctrl.removeListener(_notify);
     _focus.dispose();
     if (_ownsCtrl) _ctrl.dispose();
+    if (_isOpen) TvKeyboardField.keyboardOpen.value = false;
     super.dispose();
   }
 
@@ -107,26 +113,47 @@ class _TvKeyboardFieldState extends State<TvKeyboardField> {
     _isOpen = true;
     _focus.requestFocus();
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      barrierColor:
-          Colors.transparent, // la lista sigue visible mientras escribes
-      enableDrag: false,
-      builder: (sheetCtx) => TvKeyboard(
-        controller: _ctrl,
-        label: widget.label ?? widget.hint,
-        obscure: false,
-        actionLabel: widget.actionLabel,
-        onChar: _char,
-        onBackspace: _backspace,
-        onAction: () => Navigator.of(sheetCtx).pop(),
-        onClose: () => Navigator.of(sheetCtx).pop(),
-      ),
-    );
+    // Avisa a la pantalla para que reserve espacio abajo…
+    TvKeyboardField.keyboardOpen.value = true;
 
-    _isOpen = false;
+    try {
+      // …espera a que se reconstruya y sube el campo a la parte alta.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      await Scrollable.ensureVisible(
+        context,
+        alignment: 0.1,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+      if (!mounted) return;
+
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        // La lista sigue visible (y navegable) mientras escribes.
+        barrierColor: Colors.transparent,
+        enableDrag: false,
+        // Material 3 limita las hojas a 640 px de ancho: en TV lo quitamos.
+        constraints: const BoxConstraints(maxWidth: double.infinity),
+        builder: (sheetCtx) => TvKeyboard(
+          controller: _ctrl,
+          label: widget.label ?? widget.hint,
+          obscure: false,
+          actionLabel: widget.actionLabel,
+          onChar: _char,
+          onBackspace: _backspace,
+          onAction: () => Navigator.of(sheetCtx).pop(),
+          onClose: () => Navigator.of(sheetCtx).pop(),
+        ),
+      );
+    } finally {
+      _isOpen = false;
+      TvKeyboardField.keyboardOpen.value = false;
+    }
+
     if (mounted) _focus.requestFocus(); // el control remoto no se pierde
   }
 

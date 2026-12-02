@@ -3,6 +3,7 @@ import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../services/settings_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/tv_keyboard.dart';
 import '../widgets/tv_keyboard_field.dart';
 import '../widgets/tv_widgets.dart';
 
@@ -130,70 +131,156 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_error != null && _nameCtrl.text.isEmpty && _emailCtrl.text.isEmpty) {
       return ErrorState(message: _error!, onRetry: _load);
     }
-    return SingleChildScrollView(
-      child: Align(
-        alignment: Alignment.topLeft,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: context.s(560)),
-          child: Container(
-            padding: EdgeInsets.all(context.s(28)),
-            decoration: panelDecoration(context),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (_error != null) ...[
-                  Container(
-                    padding: EdgeInsets.all(context.s(12)),
-                    decoration: BoxDecoration(
-                      color: AppColors.redSoft,
-                      borderRadius: BorderRadius.circular(context.s(10)),
-                      border: Border.all(
-                          color: AppColors.red.withValues(alpha: 0.6)),
-                    ),
-                    child: Text(_error!,
-                        style: TextStyle(
-                            fontSize: context.s(14),
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white)),
-                  ),
-                  SizedBox(height: context.s(16)),
-                ],
-                _label('ROL'),
-                Text(_rol.isEmpty ? '-' : _rol,
-                    style: TextStyle(
-                        fontSize: context.s(18),
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white)),
-                SizedBox(height: context.s(20)),
-                _label('NOMBRE'),
-                TvKeyboardField(
-                  controller: _nameCtrl,
-                  hint: 'Nombre',
-                  icon: Icons.person_outline,
-                  actionLabel: 'Listo',
-                ),
-                SizedBox(height: context.s(16)),
-                _label('CORREO ELECTRÓNICO'),
-                TvKeyboardField(
-                  controller: _emailCtrl,
-                  hint: 'Correo electrónico',
-                  icon: Icons.email_outlined,
-                  actionLabel: 'Listo',
-                ),
-                SizedBox(height: context.s(24)),
-                TvButton(
-                  label: _saving ? 'Guardando…' : 'Guardar cambios',
-                  icon: Icons.save_outlined,
-                  style: TvButtonStyle.primary,
-                  expand: true,
-                  height: context.s(54),
-                  fontSize: context.s(16),
-                  onPressed: _saving ? null : _save,
-                ),
-              ],
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        // Pantallas anchas: tarjeta de resumen + formulario lado a lado.
+        final wide = box.maxWidth >= context.s(900);
+
+        // Mientras el teclado está abierto se reserva su altura abajo, así el
+        // campo que se edita sube y nunca queda tapado.
+        return ValueListenableBuilder<bool>(
+          valueListenable: TvKeyboardField.keyboardOpen,
+          builder: (context, open, _) {
+            final kb =
+                open ? TvKeyboard.heightFor(MediaQuery.sizeOf(context)) : 0.0;
+            return FocusTraversalGroup(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: kb + context.s(12)),
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                              width: context.s(300),
+                              child: _summaryCard(context)),
+                          SizedBox(width: context.s(24)),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.topLeft,
+                              child: ConstrainedBox(
+                                constraints:
+                                    BoxConstraints(maxWidth: context.s(640)),
+                                child: _formCard(context, showRole: false),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: context.s(640)),
+                          child: _formCard(context, showRole: true),
+                        ),
+                      ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _summaryCard(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.all(context.s(24)),
+      decoration: panelDecoration(context),
+      child: Column(
+        children: [
+          Container(
+            width: context.s(84),
+            height: context.s(84),
+            decoration: const BoxDecoration(
+              color: AppColors.redSoft,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(Icons.person,
+                size: context.s(46), color: AppColors.redLight),
+          ),
+          SizedBox(height: context.s(16)),
+          ListenableBuilder(
+            listenable: _nameCtrl,
+            builder: (_, __) => Text(
+              _nameCtrl.text.trim().isEmpty ? '—' : _nameCtrl.text.trim(),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: context.s(20),
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white),
             ),
           ),
-        ),
+          SizedBox(height: context.s(8)),
+          Text(_rol.isEmpty ? '-' : _rol,
+              style: TextStyle(
+                  fontSize: context.s(15),
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textMuted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _formCard(BuildContext context, {required bool showRole}) {
+    return Container(
+      padding: EdgeInsets.all(context.s(28)),
+      decoration: panelDecoration(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_error != null) ...[
+            Container(
+              padding: EdgeInsets.all(context.s(12)),
+              decoration: BoxDecoration(
+                color: AppColors.redSoft,
+                borderRadius: BorderRadius.circular(context.s(10)),
+                border: Border.all(color: AppColors.red.withValues(alpha: 0.6)),
+              ),
+              child: Text(_error!,
+                  style: TextStyle(
+                      fontSize: context.s(14),
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white)),
+            ),
+            SizedBox(height: context.s(16)),
+          ],
+          if (showRole) ...[
+            _label('ROL'),
+            Text(_rol.isEmpty ? '-' : _rol,
+                style: TextStyle(
+                    fontSize: context.s(18),
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white)),
+            SizedBox(height: context.s(20)),
+          ],
+          _label('NOMBRE'),
+          TvKeyboardField(
+            controller: _nameCtrl,
+            hint: 'Nombre',
+            icon: Icons.person_outline,
+            actionLabel: 'Listo',
+          ),
+          SizedBox(height: context.s(16)),
+          _label('CORREO ELECTRÓNICO'),
+          TvKeyboardField(
+            controller: _emailCtrl,
+            hint: 'Correo electrónico',
+            icon: Icons.email_outlined,
+            actionLabel: 'Listo',
+          ),
+          SizedBox(height: context.s(24)),
+          TvButton(
+            label: _saving ? 'Guardando…' : 'Guardar cambios',
+            icon: Icons.save_outlined,
+            style: TvButtonStyle.primary,
+            expand: true,
+            height: context.s(54),
+            fontSize: context.s(16),
+            onPressed: _saving ? null : _save,
+          ),
+        ],
       ),
     );
   }
