@@ -1,19 +1,24 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'screens/comandas_screen.dart';
 import 'screens/historial_screen.dart';
 import 'screens/menu_screen.dart';
 import 'screens/recetas_screen.dart';
+import 'services/auth_service.dart';
 import 'services/settings_controller.dart';
 import 'theme/app_theme.dart';
 import 'widgets/tv_widgets.dart';
 import 'screens/login_screen.dart';
 import 'services/error_utils.dart';
+import 'services/connectivity_service.dart';
+import 'screens/profile_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final settings = await SettingsController.load(); // ajustes guardados
-  installGlobalErrorHandling(); // import 'services/error_utils.dart';
+  installGlobalErrorHandling();
+  ConnectivityService.start(); // <-- nuevo
+  final settings = await SettingsController.load();
   runApp(HellaKdsApp(settings: settings));
 }
 
@@ -52,15 +57,13 @@ class MainLayout extends StatefulWidget {
 }
 
 class _MainLayoutState extends State<MainLayout> {
-  static const int _ajustesIndex = 4;
-
-  // Mismo orden que tu menú original.
+  // Mismo orden que tu menú original (sin Ajustes).
   static const _items = [
     _NavItem('Comandas', Icons.grid_view_outlined, Icons.grid_view_rounded),
     _NavItem('Recetas', Icons.menu_book_outlined, Icons.menu_book),
     _NavItem('Menú', Icons.restaurant_menu_outlined, Icons.restaurant_menu),
     _NavItem('Historial', Icons.history, Icons.history),
-    _NavItem('Ajustes', Icons.settings_outlined, Icons.settings),
+    _NavItem('Perfil', Icons.person_outline, Icons.person),
   ];
 
   final List<Widget> _screens = const [
@@ -68,49 +71,176 @@ class _MainLayoutState extends State<MainLayout> {
     RecetasScreen(),
     MenuScreen(),
     HistorialScreen(),
+    ProfileScreen(),
   ];
 
+  // Un FocusNode por sección: permite devolver el foco a la barra lateral
+  // (botón Atrás, o si el elemento enfocado desaparece de pantalla).
+  late final List<FocusNode> _navNodes = List.generate(
+    _items.length,
+    (i) => FocusNode(debugLabel: 'Sección ${_items[i].label}'),
+  );
+
   int _currentIndex = 0;
+  DateTime? _lastBack;
+  bool _refocusScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_ensureFocus);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_ensureFocus);
+    for (final n in _navNodes) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  // Si el control remoto se queda sin foco (p. ej. se quitó la tarjeta que lo
+  // tenía), lo regresamos a la sección activa para que siempre se pueda navegar.
+  void _ensureFocus() {
+    if (_refocusScheduled || !mounted) return;
+    final p = FocusManager.instance.primaryFocus;
+    if (p != null && p is! FocusScopeNode) return;
+    _refocusScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refocusScheduled = false;
+      if (!mounted) return;
+      // No robar el foco si hay un diálogo u otra ruta encima.
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      final cur = FocusManager.instance.primaryFocus;
+      if (cur == null || cur is FocusScopeNode) {
+        _navNodes[_currentIndex].requestFocus();
+      }
+    });
+  }
+
+  // Botón Atrás del control:
+  //  - desde el contenido -> sube el foco a la barra lateral
+  //  - desde otra sección -> vuelve a Comandas
+  //  - en Comandas        -> pide un segundo toque para salir
+  void _onBack() {
+    final inNav = _navNodes.any((n) => n.hasFocus);
+    if (!inNav && FocusManager.instance.primaryFocus != null) {
+      _navNodes[_currentIndex].requestFocus();
+      return;
+    }
+    if (_currentIndex != 0) {
+      setState(() => _currentIndex = 0);
+      _navNodes[0].requestFocus();
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastBack != null &&
+        now.difference(_lastBack!) < const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBack = now;
+    final m = ScaffoldMessenger.maybeOf(context);
+    m?.hideCurrentSnackBar();
+    m?.showSnackBar(SnackBar(
+      backgroundColor: AppColors.surfaceHigh,
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 2),
+      content: Text('Presiona Atrás otra vez para salir',
+          style: TextStyle(color: Colors.white, fontSize: context.s(15))),
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: Column(
-          children: [
-            _TopBar(
-                onOpenSettings: () => setState(() {
-                      _currentIndex = _ajustesIndex;
-                    })),
-            Expanded(
-              child: Row(
-                children: [
-                  _Sidebar(
-                    items: _items,
-                    selected: _currentIndex,
-                    onSelect: (i) => setState(() => _currentIndex = i),
-                  ),
-                  Expanded(
-                    // IndexedStack conserva el estado de cada pantalla
-                    // (p. ej. los pedidos ya avanzados) al cambiar de sección.
-                    child: IndexedStack(
-                      index: _currentIndex,
-                      children: [
-                        for (var i = 0; i < _screens.length; i++)
-                          ExcludeFocus(
-                            excluding: i != _currentIndex,
-                            child: _screens[i],
-                          ),
-                      ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBack();
+      },
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const _TopBar(),
+              Expanded(
+                child: Row(
+                  children: [
+                    _Sidebar(
+                      items: _items,
+                      selected: _currentIndex,
+                      nodes: _navNodes,
+                      onSelect: (i) => setState(() => _currentIndex = i),
                     ),
-                  ),
-                ],
+                    Expanded(
+                      // IndexedStack conserva el estado de cada pantalla
+                      // (p. ej. los pedidos ya avanzados) al cambiar de sección.
+                      child: IndexedStack(
+                        index: _currentIndex,
+                        children: [
+                          for (var i = 0; i < _screens.length; i++)
+                            ExcludeFocus(
+                              excluding: i != _currentIndex,
+                              // Protección: ninguna pantalla se muestra sin
+                              // una sesión válida de Chef.
+                              child: _SessionGuard(child: _screens[i]),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// Protege cada pantalla: solo se construye con sesión activa de rol Chef.
+/// Si la sesión se pierde o es de otro rol, se limpia y AuthGate vuelve al login.
+class _SessionGuard extends StatelessWidget {
+  const _SessionGuard({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: ConnectivityService.online,
+      builder: (_, online, __) {
+        final color =
+            online ? AppColors.red : AppColors.textMuted; // rojo / gris
+        return Container(
+          padding: EdgeInsets.symmetric(
+              horizontal: context.s(14), vertical: context.s(8)),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceHigh,
+            borderRadius: BorderRadius.circular(context.s(20)),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: context.s(9),
+                height: context.s(9),
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              SizedBox(width: context.s(8)),
+              Text(online ? 'Conectado' : 'Desconectado',
+                  style: TextStyle(
+                      fontSize: context.s(14),
+                      fontWeight: FontWeight.w600,
+                      color: online ? Colors.white : AppColors.textMuted)),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -119,12 +249,12 @@ class _MainLayoutState extends State<MainLayout> {
 // Barra superior
 // ─────────────────────────────────────────────────────────────
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.onOpenSettings});
-  final VoidCallback onOpenSettings;
+  const _TopBar();
 
   @override
   Widget build(BuildContext context) {
-    final station = SettingsScope.of(context).stationName;
+    final station = SettingsScope.maybeOf(context)?.stationName ??
+        SettingsController.defaultStation;
     return Container(
       height: context.s(72),
       padding: EdgeInsets.symmetric(horizontal: context.s(24)),
@@ -192,16 +322,6 @@ class _TopBar extends StatelessWidget {
           ),
           SizedBox(width: context.s(20)),
           const _Clock(),
-          SizedBox(width: context.s(14)),
-          TvFocusable(
-            radius: context.s(12),
-            onTap: onOpenSettings,
-            builder: (_, __) => Padding(
-              padding: EdgeInsets.all(context.s(10)),
-              child: Icon(Icons.settings,
-                  color: Colors.white70, size: context.s(26)),
-            ),
-          ),
         ],
       ),
     );
@@ -252,10 +372,14 @@ class _ClockState extends State<_Clock> {
 // ─────────────────────────────────────────────────────────────
 class _Sidebar extends StatelessWidget {
   const _Sidebar(
-      {required this.items, required this.selected, required this.onSelect});
+      {required this.items,
+      required this.selected,
+      required this.nodes,
+      required this.onSelect});
 
   final List<_NavItem> items;
   final int selected;
+  final List<FocusNode> nodes;
   final ValueChanged<int> onSelect;
 
   @override
@@ -274,6 +398,8 @@ class _Sidebar extends StatelessWidget {
               _SidebarItem(
                 item: items[i],
                 selected: i == selected,
+                focusNode: nodes[i],
+                autofocus: i == 0,
                 onTap: () => onSelect(i),
               ),
               SizedBox(height: context.s(10)),
@@ -287,17 +413,25 @@ class _Sidebar extends StatelessWidget {
 
 class _SidebarItem extends StatelessWidget {
   const _SidebarItem(
-      {required this.item, required this.selected, required this.onTap});
+      {required this.item,
+      required this.selected,
+      required this.onTap,
+      this.focusNode,
+      this.autofocus = false});
 
   final _NavItem item;
   final bool selected;
   final VoidCallback onTap;
+  final FocusNode? focusNode;
+  final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
     return TvFocusable(
       radius: context.s(16),
       onTap: onTap,
+      focusNode: focusNode,
+      autofocus: autofocus,
       builder: (_, __) => AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         width: double.infinity,

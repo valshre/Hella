@@ -4,6 +4,7 @@ import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
 import '../widgets/tv_widgets.dart';
+import '../widgets/tv_keyboard_field.dart';
 
 class _Recipe {
   const _Recipe(this.id, this.title, this.category, this.subtitle);
@@ -115,7 +116,7 @@ class _RecetasScreenState extends State<RecetasScreen> {
           Row(
             children: [
               Expanded(
-                child: TvTextField(
+                child: TvKeyboardField(
                   hint: 'Nombre del platillo...',
                   icon: Icons.search,
                   onChanged: (v) => setState(() => _query = v),

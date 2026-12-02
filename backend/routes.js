@@ -12,6 +12,7 @@ const PRIORIDADES = ['Normal', 'Alta', 'Urgente'];
 const ESTADOS_PEDIDO = ['Pendiente', 'En preparación', 'Listo', 'Completado'];
 const MAX_ITEMS = 50;
 const MAX_CANTIDAD = 99;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // ---------------------------------------------------------------------------
 // Utilidad compartida: crea un pedido de forma transaccional.
@@ -276,27 +277,84 @@ router.patch('/kds/pedidos/:id/estado', async (req, res) => {
   }
 });
 
-// Configuración de la estación KDS
-router.get('/kds/configuracion', async (req, res) => {
-  const result = await pool.query('SELECT * FROM public.configuracion_estacion LIMIT 1');
-  res.json(result.rows[0] || {});
+// Perfil del usuario autenticado
+router.get('/perfil', verificarToken, async (req, res) => {
+  const { rows } = await pool.query(
+    'SELECT id, nombre, email FROM public.usuarios WHERE id = $1',
+    [req.usuario.id]
+  );
+  if (rows.length === 0) throw noEncontrado('Usuario no encontrado', 'USUARIO_NO_ENCONTRADO');
+  res.json({ ...rows[0], rol: req.usuario.rol, roles: req.usuario.roles });
 });
 
-// Historial de servicios
-router.get('/kds/historial', async (req, res) => {
-  const result = await pool.query(`
-    SELECT
-      hs.id AS historial_id, hs.pedido_id, hs.chef_id,
-      u_chef.nombre AS chef_nombre, u_cliente.nombre AS cliente_nombre,
-      p.estado, p.prioridad, p.zona_domicilio, p.numero_comensales,
-      p.hora_recepcion, p.hora_finalizacion, hs.resumen_platillos, hs.completado_en
-    FROM public.historial_servicios hs
-    JOIN public.pedidos p ON hs.pedido_id = p.id
-    JOIN public.usuarios u_cliente ON p.usuario_id = u_cliente.id
-    LEFT JOIN public.usuarios u_chef ON hs.chef_id = u_chef.id
-    ORDER BY hs.completado_en DESC;
-  `);
-  res.json(result.rows);
+// Editar perfil (nombre y/o correo)
+router.patch('/perfil', verificarToken, async (req, res) => {
+  const body = cuerpoComoObjeto(req);
+
+  const nombre = body.nombre === undefined ? null : texto(body.nombre, 'nombre', { min: 2, max: 100 });
+  let email = null;
+  if (body.email !== undefined) {
+    email = texto(body.email, 'email', { min: 5, max: 254 }).toLowerCase();
+    if (!EMAIL_RE.test(email)) throw peticionInvalida('Ingresa un correo válido', 'EMAIL_INVALIDO');
+  }
+  if (nombre === null && email === null) throw peticionInvalida('No hay cambios que guardar');
+
+  if (email !== null) {
+    const dup = await pool.query(
+      'SELECT 1 FROM public.usuarios WHERE lower(email) = $1 AND id <> $2',
+      [email, req.usuario.id]
+    );
+    if (dup.rows.length) throw peticionInvalida('Ese correo ya está en uso', 'EMAIL_EN_USO');
+  }
+
+  try {
+    const { rows } = await pool.query(
+      `UPDATE public.usuarios
+          SET nombre = COALESCE($1, nombre),
+              email  = COALESCE($2, email)
+        WHERE id = $3
+        RETURNING id, nombre, email`,
+      [nombre, email, req.usuario.id]
+    );
+    logSeguridad('perfil_actualizado', req, { campos: [nombre !== null && 'nombre', email !== null && 'email'].filter(Boolean) });
+    res.json({ message: 'Perfil actualizado', perfil: { ...rows[0], rol: req.usuario.rol } });
+  } catch (err) {
+    if (err.code === '23505') throw peticionInvalida('Ese correo ya está en uso', 'EMAIL_EN_USO');
+    throw err;
+  }
 });
+
+// Historial: TODOS los pedidos de TODOS los usuarios (solo Chef/Admin por router.use('/kds')).
+// Filtros opcionales: ?estado=Completado&limit=200&offset=0
+router.get('/kds/historial', async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
+  const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+  const estado = typeof req.query.estado === 'string' && req.query.estado !== '' ? req.query.estado : null;
+  if (estado !== null && !ESTADOS_PEDIDO.includes(estado)) throw peticionInvalida('Estado no válido', 'ESTADO_INVALIDO');
+
+  const result = await pool.query(
+    `SELECT
+       p.id AS pedido_id, p.estado, p.prioridad, p.zona_domicilio, p.numero_comensales,
+       p.notas_especiales, p.hora_recepcion, p.hora_finalizacion,
+       u_cliente.id AS cliente_id, u_cliente.nombre AS cliente_nombre,
+       hs.id AS historial_id, hs.chef_id, u_chef.nombre AS chef_nombre,
+       hs.resumen_platillos, hs.completado_en,
+       COALESCE(SUM(dp.cantidad), 0)::int AS total_platillos,
+       COALESCE(SUM(dp.cantidad * dp.precio_unitario), 0) AS total
+     FROM public.pedidos p
+     JOIN public.usuarios u_cliente ON u_cliente.id = p.usuario_id
+     LEFT JOIN public.historial_servicios hs ON hs.pedido_id = p.id
+     LEFT JOIN public.usuarios u_chef ON u_chef.id = hs.chef_id
+     LEFT JOIN public.detalle_pedido dp ON dp.pedido_id = p.id
+     WHERE ($1::text IS NULL OR p.estado = $1::text)
+     GROUP BY p.id, u_cliente.id, hs.id, u_chef.id
+     ORDER BY COALESCE(hs.completado_en, p.hora_recepcion) DESC
+     LIMIT $2 OFFSET $3;`,
+    [estado, limit, offset]
+  );
+  res.json(result.rows);
+
+});
+
 
 export default router;

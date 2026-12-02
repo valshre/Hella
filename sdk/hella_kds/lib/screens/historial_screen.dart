@@ -3,6 +3,7 @@ import '../services/error_utils.dart';
 import '../services/hella_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/tv_widgets.dart';
+import '../widgets/tv_keyboard_field.dart';
 
 class _Entry {
   const _Entry(this.id, this.client, this.zone, this.received, this.completed,
@@ -101,7 +102,7 @@ class _HistorialScreenState extends State<HistorialScreen> {
                 '${_entries.length} pedidos completados en el servicio de hoy.',
           ),
           SizedBox(height: context.s(20)),
-          TvTextField(
+          TvKeyboardField(
             hint: 'Buscar por pedido o cliente...',
             icon: Icons.search,
             onChanged: (v) => setState(() => _query = v),

@@ -9,6 +9,7 @@ import '../theme/app_theme.dart';
 import '../widgets/recipe_modal.dart';
 import '../widgets/tv_widgets.dart';
 import 'login_screen.dart';
+import '../widgets/tv_keyboard_field.dart';
 
 const _baseUrl = 'https://hella-i3o7.onrender.com/sdk';
 // Render (plan gratis) duerme el server: la 1ª petición puede tardar ~50 s.
@@ -462,7 +463,7 @@ class _ComandasScreenState extends State<ComandasScreen> {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
-                    child: TvTextField(
+                    child: TvKeyboardField(
                       hint: 'Buscar pedido, cliente o platillo...',
                       icon: Icons.search,
                       onChanged: (v) => setState(() => _query = v),
